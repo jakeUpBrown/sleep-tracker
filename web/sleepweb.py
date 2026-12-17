@@ -37,6 +37,9 @@ SETTINGS = BASE / "settings.json"
 DIARY = DATA_DIR / "diary.json"
 WATCH_CHARGE = BASE / "watch-charge.json"
 WATCH_CHARGE_STALE_SECONDS = 180  # charge.py writes every 60 s
+WATCH_STATUS = BASE / "watch-status.json"
+WATCH_STATUS_STALE_SECONDS = 90  # watch_logger.py writes at least every 30 s
+LOGGER_STATES = ("searching", "waiting", "connected")
 LIGHT_CMD = "light-cmd.json"  # in BASE; wake.py reads it each tick
 PAGE = Path(__file__).with_name("sleepweb.html")
 # [0-9], not \d: \d also matches other scripts' digits, such as full-width ２０２６
@@ -258,6 +261,26 @@ def watch_charge_state(now: float) -> dict:
     }
 
 
+def logger_state(now: float) -> dict:
+    """What watch_logger.py (the sleeplog service) is doing, from its watch-status.json."""
+    status = read_json(WATCH_STATUS)
+    if not isinstance(status, dict):
+        status = {}
+    updated = _int_or_none(status.get("updated"))
+    state = status.get("state")
+    if state not in LOGGER_STATES:  # a logger from before the state was written
+        state = "connected" if status.get("connected") is True else "searching"
+    return {
+        "running": updated is not None and now - updated <= WATCH_STATUS_STALE_SECONDS,
+        "state": state,
+        "recording": status.get("recording") is True,
+        "hold": status.get("hold") is True,
+        "seen": _int_or_none(status.get("seen")),
+        "last_row": _int_or_none(status.get("last_row")),
+        "updated": updated,
+    }
+
+
 # ---------- nights ----------
 
 def night_path(date: str) -> Path:
@@ -404,6 +427,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, light_state(time.time()))
             elif url.path == "/api/watch":
                 self.send(200, {**watch_charge_state(time.time()), "now": int(time.time())})
+            elif url.path == "/api/logger":
+                self.send(200, {**logger_state(time.time()), "now": int(time.time())})
             elif url.path == "/api/nights":
                 self.send(200, {"now": int(time.time()), "nights": list_nights()})
             elif url.path == "/api/night":

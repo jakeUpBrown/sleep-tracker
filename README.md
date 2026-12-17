@@ -5,7 +5,7 @@ A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and he
 | Folder | Runs on | What it does |
 |---|---|---|
 | `snooz/` | Pi | Pair with the SNOOZ and control it: on, off, volume, fades |
-| `watch/` | Watch and Pi | **Pi Sleep Log** watch app (recording and the alarm screen), plus `watch_logger.py`, which saves its data on the Pi, and `merge_pilog.py`, which fills a night the Pi missed from the watch's copy |
+| `watch/` | Watch and Pi | **Pi Sleep Log** watch app (recording and the alarm screen), plus `watch_logger.py` (the `sleeplog` service), which saves its data on the Pi, and `merge_pilog.py`, which fills a night the Pi missed from the watch's copy |
 | `analysis/` | Pi | `sleep_analysis.py`: finds sleep onset, light sleep and the moment to start the fade. Shared by the web app and the alarm so they always agree |
 | `wake/` | Pi | `wake.py`: the smart alarm service |
 | `sunrise/` | Pi | `sunrise.py`: drives the LED strip, for the alarm's sunrise and for tests |
@@ -25,7 +25,7 @@ git clone https://github.com/jakeUpBrown/sleep-tracker.git ~/sleeptracker/code
 ~/sleeptracker/code/install.sh
 ```
 
-`install.sh` asks for your password once (for `sudo`). It turns Bluetooth on, puts the Python packages in `~/snooz-env`, sets the web app and the smart alarm (the `sleepwake` service) to start at boot, installs the watch charge control switched off (see [Watch charging](#watch-charging)), and prints the web app's address. The alarm is on for 6:30 AM from the start: change the time or switch it off on the web app's Alarm card.
+`install.sh` asks for your password once (for `sudo`). It turns Bluetooth on, puts the Python packages in `~/snooz-env`, sets the web app, the smart alarm (the `sleepwake` service) and the watch logger (the `sleeplog` service) to start at boot, installs the watch charge control switched off (see [Watch charging](#watch-charging)), and prints the web app's address. The alarm is on for 6:30 AM from the start: change the time or switch it off on the web app's Alarm card.
 
 If the repo is private, the Pi needs to sign in to GitHub before `git clone` will work. Run `sudo apt install -y gh && gh auth login`, pick GitHub.com, HTTPS and "Login with a web browser", and enter the code it shows on your phone.
 
@@ -48,10 +48,9 @@ On the Pi:
 cd ~/sleeptracker/code && git pull && ./install.sh
 ```
 
-It restarts the web app, the alarm service and the charge service. The alarm keeps the settings saved in the web app (on for 6:30 AM if none were ever saved). If the update changed something that it can't update for you, it says so at the end:
+It restarts the web app, the alarm service, the watch logger and the charge service (so run it by day, not while a night is being recorded: the logger drops the watch for a few seconds). The alarm keeps the settings saved in the web app (on for 6:30 AM if none were ever saved). If the update changed something that it can't update for you, it says so at the end:
 
 - **"the watch app changed"**: upload it again (see [Watch app](#watch-app-banglejs-2) below).
-- **"watch_logger.py changed"**: the logger is running the old version. Stop it with `pkill -f watch_logger.py`, then start it again the next time you record.
 - **"reboot the Pi"**: the LED strip's boot settings changed (the first time only). Run `sudo reboot`.
 
 ## Watch app (Bangle.js 2)
@@ -61,7 +60,7 @@ The watch app is installed from a laptop, not the Pi. Use the same steps to inst
 1. Open `watch/pilog_install.js` and copy all of it. On GitHub, use the "Raw" view or the copy button.
 2. In Chrome or Edge, open https://www.espruino.com/ide, click the connect icon (top left) and pick your Bangle.js.
 3. Paste it into the right-hand editor pane and press **Upload** (the arrow pointing at the watch). The watch shows "Pi Sleep Log" when it's done.
-4. Disconnect the Web IDE. The watch takes only one Bluetooth connection, so the laptop and your phone must be disconnected for the Pi to connect.
+4. Disconnect the Web IDE. The watch takes only one Bluetooth connection, so the laptop and your phone must be disconnected for the Pi to connect. The Pi only holds the connection while the watch is recording, so to use the Web IDE put the watch on its charger first (or stop recording on the watch) and wait half a minute.
 5. Check once, on the watch: Settings > Bluetooth > Programmable should be on.
 
 Recording starts by itself once you take the watch off the charger and it moves (a watch left in a dock whose power the Pi has cut stays quiet), and stops when you put it back on a live charger. A bed icon shows at the top of the screen while it's recording. You can also open Pi Sleep Log and tap the screen to switch it on or off; a watch stopped by hand stays off until it has been back on a live charger.
@@ -103,21 +102,19 @@ For the plywood box prototype, [`enclosure/side-vent/`](enclosure/side-vent/) ha
 
 ### Record a night
 
-At bedtime, start the logger so it keeps running after you close SSH:
+Put the watch on. There is nothing to start: `watch_logger.py` runs all the time as the `sleeplog` service and listens for the watch's Bluetooth advertisement. Once the watch says it is recording (off its charger and moved), the Pi connects, usually within half a minute, and saves the data. When the watch goes back on a live charger, or you stop recording on the watch, the Pi lets go of it so your phone or the Web IDE can connect.
 
-```bash
-nohup ~/snooz-env/bin/python -u ~/sleeptracker/code/watch/watch_logger.py >> ~/sleeptracker/data/logger.log 2>&1 &
-```
+The web app's Sleep card shows what the logger is doing: connected to the watch, ready and waiting for you to put the watch on, can't find the watch, or not running.
 
-- Check it: `tail ~/sleeptracker/data/logger.log`
-- Stop it in the morning: `pkill -f watch_logger.py`
-- If it picked the wrong watch: add `--forget` once to search again.
+- Check it: `systemctl status sleeplog`, and `journalctl -u sleeplog -n 20` shows what it did
+- If it picked the wrong watch: `rm ~/bangle.json && sudo systemctl restart sleeplog` makes it search again
+- If you need the Web IDE while the watch is recording: `sudo systemctl stop sleeplog`, and `sudo systemctl start sleeplog` when you're done
 
 Each night goes to `~/sleeptracker/data/watch-YYYY-MM-DD.csv`, named for the evening it started. If the Pi missed part of the night, the watch keeps its own copy as `pilog.csv`, which you can download from the Web IDE's storage list (the drive icon).
 
 ### Fill in a night the Pi missed
 
-If the logger stopped during the night, put the watch's copy back into that night's file:
+If the Pi lost the watch during the night, put the watch's copy back into that night's file:
 
 1. In the Web IDE, open the storage list (the drive icon), download `pilog.csv`, and copy it to the Pi:
 
@@ -144,18 +141,18 @@ If the logger stopped during the night, put the watch's copy back into that nigh
 
 The sunrise light runs alongside, on its own clock: from 6:00 AM it ramps from deep red through orange to warm white, full by 6:30 AM, whatever the light-sleep watching does, and stays on until 7:30 AM. It turns off sooner with **Turn light off** in the web app, or when you switch the alarm off. Pressing the watch button doesn't turn it off. If the strip fails, it tries again up to 3 times while there is time.
 
-For this to work the SNOOZ has to be on at bedtime (its own button, or `snooz_ctl.py on 40`), and the logger has to be running for the light-sleep part. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. Switching the alarm off during the window or the fade and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off while the watch is buzzing silences it for good.
+For this to work the SNOOZ has to be on at bedtime (its own button, or `snooz_ctl.py on 40`), and the watch has to be on your wrist and recording for the light-sleep part and the buzz. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. Switching the alarm off during the window or the fade and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off while the watch is buzzing silences it for good.
 
 Checks you can run over SSH:
 
 ```bash
 ~/snooz-env/bin/python ~/sleeptracker/code/wake/wake.py --status             # next alarm and its timeline
 ~/snooz-env/bin/python ~/sleeptracker/code/wake/wake.py --simulate 2026-10-13 # what it would have done on a recorded night
-~/snooz-env/bin/python ~/sleeptracker/code/wake/wake.py --test-buzz          # buzz the watch once (logger must be running)
+~/snooz-env/bin/python ~/sleeptracker/code/wake/wake.py --test-buzz          # buzz the watch once (it must be recording)
 ~/snooz-env/bin/python ~/sleeptracker/code/wake/wake.py --test-fade 20       # fade the SNOOZ out over 20 s
 ```
 
-`--test-buzz` reports an error if the logger hasn't picked the command up within 20 seconds, which means the logger isn't running or the watch isn't connected. `systemctl status sleepwake` checks the service and `journalctl -u sleepwake -n 30` shows what it did. Each night it also writes `~/sleeptracker/data/wake-YYYY-MM-DD.json`, which the web app shows on that night's chart.
+`--test-buzz` reports an error if the logger hasn't picked the command up within 20 seconds, which means the watch isn't recording or the logger isn't connected to it. `systemctl status sleepwake` checks the service and `journalctl -u sleepwake -n 30` shows what it did. Each night it also writes `~/sleeptracker/data/wake-YYYY-MM-DD.json`, which the web app shows on that night's chart.
 
 ### Watch charging
 
@@ -186,7 +183,7 @@ Open the address `install.sh` printed (like `http://192.168.1.42:8000`) in Chrom
 
 - Reserve the Pi's IP address in your router so the address doesn't change.
 - **Alarm card**: turn the smart alarm on or off and set the wake-up time, smart wake window and fade length, switch the sunrise light on or off and set its peak brightness, and set how far to charge the watch. While the light is on, a **Turn light off** button appears; `wake.py` acts on it within about 10 seconds. Saving writes `~/sleeptracker/settings.json`, which `wake.py` picks up within seconds.
-- **Sleep card**: shows "Recording now" while the logger is getting data, the watch's battery and whether the dock is powered, and charts each night. The **Sleep depth** chart is the night at a glance: one line from Deep at the bottom to Awake at the top, built from how far movement and heart rate sit above their resting levels, averaged over a few minutes, with awake stretches at the top and detected light sleep never below the Light line. The dashed green line is a textbook sleep cycle (90 minutes by default, deep sleep early and REM late) laid from the time you fell asleep, to compare the night against. It is a reference, not a measurement: real cycles vary and wrist data cannot tell REM from deep sleep. The **Movement and heart rate** chart below shows the raw signals; shaded stretches are light sleep (gold) and awake (grey). On both, dashed lines mark falling asleep and waking up and the gold "fade" line and band show when the fade would start and end with your current settings. If the alarm ran that night, purple lines labelled faded (or fade failed), buzz and button show what it really did. The sentence under the charts says the same in words.
+- **Sleep card**: shows "Recording now" while the logger is getting data, what the logger is doing (connected, ready, can't find the watch, not running), the watch's battery and whether the dock is powered, and charts each night. The **Sleep depth** chart is the night at a glance: one line from Deep at the bottom to Awake at the top, built from how far movement and heart rate sit above their resting levels, averaged over a few minutes, with awake stretches at the top and detected light sleep never below the Light line. The dashed green line is a textbook sleep cycle (90 minutes by default, deep sleep early and REM late) laid from the time you fell asleep, to compare the night against. It is a reference, not a measurement: real cycles vary and wrist data cannot tell REM from deep sleep. The **Movement and heart rate** chart below shows the raw signals; shaded stretches are light sleep (gold) and awake (grey). On both, dashed lines mark falling asleep and waking up and the gold "fade" line and band show when the fade would start and end with your current settings. If the alarm ran that night, purple lines labelled faded (or fade failed), buzz and button show what it really did. The sentence under the charts says the same in words.
 - **Diary card**: for the night picked above, note melatonin, whether you were sober, a 1 to 10 rating and anything else. It takes a few seconds each morning and is the ground truth for judging whether the light-sleep detection is right. Saved to `~/sleeptracker/data/diary.json`.
 - **Away from home**: install Tailscale on the Pi and your phone. Run `curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`, then `sudo tailscale serve --bg 8000`. That gives the app a private HTTPS address, and on HTTPS it also opens full screen like a real app. Don't open a port on your router instead.
 - **Service commands**: `systemctl status sleepweb` checks it, and `journalctl -u sleepweb -n 20` shows the log, including each settings change.
@@ -212,11 +209,11 @@ To control it:
 | Path | What |
 |---|---|
 | `~/sleeptracker/code/` | This repo |
-| `~/sleeptracker/data/` | Nightly watch CSVs and `logger.log` |
+| `~/sleeptracker/data/` | Nightly watch CSVs |
 | `~/sleeptracker/data/diary.json` | Your diary entries, one per night |
 | `~/sleeptracker/data/wake-YYYY-MM-DD.json` | What the alarm did each night |
 | `~/sleeptracker/settings.json` | Alarm settings from the web app |
-| `~/sleeptracker/watch-status.json` | Written by the logger: is the watch connected, when did data last arrive, when was the button pressed, battery level and charger state |
+| `~/sleeptracker/watch-status.json` | Written by the logger: what it is doing (searching, waiting, connected), when the watch was last heard, when did data last arrive, when was the button pressed, battery level and charger state |
 | `~/sleeptracker/watch-cmd.json` | Written by `wake.py` when it wants the watch to buzz; the logger sends it on and deletes it |
 | `~/sleeptracker/light-cmd.json` | Written by the web app's **Turn light off**; `wake.py` turns the light off and deletes it |
 | `~/sleeptracker/watch-charge.json` | Written by `charge.py` every minute: the watch's battery, whether the dock is powered, any problem |
@@ -226,6 +223,7 @@ To control it:
 | `~/bangle.json` | The watch's Bluetooth address |
 | `/etc/systemd/system/sleepweb.service` | Starts the web app at boot (written by `install.sh`) |
 | `/etc/systemd/system/sleepwake.service` | Starts the smart alarm at boot (written by `install.sh`) |
+| `/etc/systemd/system/sleeplog.service` | Starts the watch logger at boot (written by `install.sh`) |
 | `/etc/systemd/system/sleepcharge.service` | Starts the watch charge control at boot (written by `install.sh`) |
 | `/etc/udev/rules.d/52-usb.rules` | Lets `charge.py` switch the Pi's USB hub without sudo (written by `install.sh`) |
 

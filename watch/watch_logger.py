@@ -2,16 +2,19 @@
 """Record the Bangle.js 2 "Pi Sleep Log" stream to a CSV, one file per night.
 
 Usage:
-  python -u watch_logger.py            connect to the watch and log until Ctrl+C
+  python -u watch_logger.py            run until Ctrl+C (install.sh runs it as the sleeplog service)
   python -u watch_logger.py --forget   forget the saved watch and search again
 
-The first run saves the watch's address to ~/bangle.json. Data goes to
-~/sleeptracker/data/watch-YYYY-MM-DD.csv, named for the evening the night started.
+It listens for the watch's advertisement and connects only while the watch says it is recording
+(off its charger and moved), then lets go once the watch is back on its charger, so a docked watch
+is free for the phone and the Web IDE. The first run saves the watch's address to ~/bangle.json.
+Data goes to ~/sleeptracker/data/watch-YYYY-MM-DD.csv, named for the evening the night started.
 It reconnects on its own if the watch drops off, and sets the watch's clock each time.
 
 It also passes commands from wake.py to the watch: ~/sleeptracker/watch-cmd.json is
 sent on and deleted, and ~/sleeptracker/watch-status.json says whether the watch is
-connected, when data last arrived, when the alarm screen's button was pressed, and from the
+connected, what the logger is doing (searching, waiting for the watch to record, connected), when
+the watch was last heard, when data last arrived, when the alarm screen's button was pressed, and from the
 watch's PB lines its battery level, whether the charger is live, whether it is recording and
 whether it was stopped by hand (charge.py powers the dock for those last two).
 """
@@ -40,6 +43,12 @@ NO_DATA_WARNING_SECONDS = 60
 POLL_SECONDS = 2
 COMMAND_MAX_AGE = 5 * 60  # an older command missed its moment, so it is dropped unsent
 STATUS_REFRESH_SECONDS = 30  # wake.py treats a status older than 60 s as disconnected
+ESPRUINO_MANUFACTURER = 0x0590  # the advert's manufacturer data is [flags], as pilog.boot.js builds it
+FLAG_RECORDING = 2
+SCAN_SECONDS = 6    # short scans with pauses leave the Pi's one radio free for Wi-Fi and the SNOOZ
+PAUSE_SECONDS = 14
+IDLE_DISCONNECT_SECONDS = 30  # connected, the watch says it stopped recording, and no row for this long
+SEARCHING, WAITING, CONNECTED = "searching", "waiting", "connected"
 # \x10 stops the watch echoing these back. "alarm" leaves a running alarm screen alone (it sets PLA):
 # reloading it would restart the screen's own 10-minute give-up timer.
 WATCH_JS = {
@@ -101,11 +110,24 @@ def command_js(cmd: str) -> str | None:
     return WATCH_JS.get(cmd)
 
 
+def advert_flags(manufacturer_data: dict | None) -> int | None:
+    data = (manufacturer_data or {}).get(ESPRUINO_MANUFACTURER)
+    return int(data[0]) if data else None
+
+
+def wants_logger(flags: int | None) -> bool:
+    # A watch app too old to broadcast flags gets a connection, as it did before the flags existed
+    return flags is None or bool(flags & FLAG_RECORDING)
+
+
 def write_status(path: Path, connected: bool, last_row: int | None, awake: int | None,
                  battery: int | None = None, charging: bool | None = None,
-                 recording: bool | None = None, hold: bool | None = None) -> None:
+                 recording: bool | None = None, hold: bool | None = None,
+                 state: str | None = None, seen: int | None = None) -> None:
     status = {"connected": connected, "last_row": last_row, "awake": awake, "battery": battery,
-              "charging": charging, "recording": recording, "hold": hold, "updated": int(time.time())}
+              "charging": charging, "recording": recording, "hold": hold,
+              "state": state or (CONNECTED if connected else SEARCHING), "seen": seen,
+              "updated": int(time.time())}
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(status))
     os.replace(tmp, path)  # readers never see a half-written file
@@ -123,16 +145,32 @@ class Recorder:
         self.charging = None   # from the PB lines: is the charger live
         self.recording = None  # from the PB lines (a data row means yes)
         self.hold = None       # from the PB lines: stopped by hand
+        self.state = SEARCHING
+        self.seen = None       # Pi time the watch was last heard (advert or connection)
+        self.said = None
 
     def save_status(self) -> None:
+        if self.connected:
+            self.seen = int(time.time())
         write_status(self.status_path, self.connected, self.last_row_unix, self.awake,
-                     self.battery, self.charging, self.recording, self.hold)
+                     self.battery, self.charging, self.recording, self.hold, self.state, self.seen)
+
+    def set_state(self, state: str) -> None:
+        connected = state == CONNECTED
+        if connected != self.connected:
+            # What the watch said last time is not current now: charge.py must wait for a fresh line
+            self.battery = self.charging = self.recording = self.hold = None
+        self.connected, self.state = connected, state
+        self.save_status()
 
     def set_connected(self, connected: bool) -> None:
-        self.connected = connected
-        # What the watch said last time is not current now: charge.py must wait for a fresh line
-        self.battery = self.charging = self.recording = self.hold = None
-        self.save_status()
+        self.set_state(CONNECTED if connected else SEARCHING)
+
+    def say_once(self, message: str) -> None:
+        """Print when the message changes, so hours of waiting don't fill the log."""
+        if message != self.said:
+            self.said = message
+            print(f"{stamp()} {message}")
 
     def handle_line(self, line: str) -> None:
         if line.startswith("PB,"):
@@ -189,17 +227,27 @@ class Recorder:
         print(f"{stamp()} watch button pressed: awake at {clock12(datetime.fromtimestamp(self.awake))}")
 
 
-async def find_watch():
-    if CONFIG.exists():
-        address = json.loads(CONFIG.read_text())["address"]
-        return await BleakScanner.find_device_by_address(address, timeout=20)
-    print(f"{stamp()} looking for a Bangle.js...")
-    device = await BleakScanner.find_device_by_filter(
-        lambda d, adv: (adv.local_name or d.name or "").startswith("Bangle.js"), timeout=30)
-    if device:
+async def find_watch(timeout: float = SCAN_SECONDS):
+    """(device, flags byte or None) from the watch's newest advertisement in this scan, or None."""
+    address = json.loads(CONFIG.read_text())["address"].upper() if CONFIG.exists() else None
+    latest = None
+
+    def on_advert(device, adv) -> None:
+        nonlocal latest
+        if address:
+            if device.address.upper() != address:
+                return
+        elif not (adv.local_name or device.name or "").startswith("Bangle.js"):
+            return
+        latest = (device, advert_flags(adv.manufacturer_data))  # the newest wins: BlueZ may replay an old one first
+
+    async with BleakScanner(on_advert):
+        await asyncio.sleep(timeout)
+    if latest and not address:
+        device = latest[0]
         CONFIG.write_text(json.dumps({"address": device.address, "name": device.name}, indent=2))
         print(f"{stamp()} found {device.name} ({device.address}), saved to {CONFIG}")
-    return device
+    return latest
 
 
 async def send(client: BleakClient, text: str) -> None:
@@ -220,7 +268,8 @@ async def send_waiting_command(client: BleakClient) -> None:
     print(f"{stamp()} sent '{cmd}' to the watch")
 
 
-async def run_session(device, recorder: Recorder) -> None:
+async def run_session(device, recorder: Recorder) -> bool:
+    """Log until the watch drops off (False) or says it has stopped recording (True)."""
     buffer = bytearray()
     disconnected = asyncio.Event()
 
@@ -236,7 +285,7 @@ async def run_session(device, recorder: Recorder) -> None:
         # \x10 stops the watch echoing the command back
         await send(client, f"\x10setTime({time.time():.3f})\n")
         print(f"{stamp()} connected to the watch and set its clock")
-        recorder.set_connected(True)
+        recorder.set_state(CONNECTED)
         recorder.last_row = time.monotonic()
         warned = status_saved = time.monotonic()
         while not disconnected.is_set():
@@ -253,7 +302,11 @@ async def run_session(device, recorder: Recorder) -> None:
                 if now - recorder.last_row > STATUS_REFRESH_SECONDS and now - status_saved > STATUS_REFRESH_SECONDS:
                     status_saved = now
                     recorder.save_status()
+                if recorder.recording is False and now - recorder.last_row > IDLE_DISCONNECT_SECONDS:
+                    print(f"{stamp()} the watch stopped recording: letting go of it until it records again")
+                    return True
     print(f"{stamp()} watch disconnected")
+    return False
 
 
 async def main() -> None:
@@ -263,23 +316,39 @@ async def main() -> None:
         CONFIG.unlink(missing_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     recorder = Recorder()
-    recorder.set_connected(False)
+    recorder.set_state(SEARCHING)
     delay = 5
     while True:
-        device = await find_watch()
-        if device is None:
-            print(f"{stamp()} watch not found. Is it nearby, and is your phone or laptop "
-                  "disconnected from it? Trying again in 30 s.")
-            await asyncio.sleep(30)
-            continue
-        rows_before = recorder.rows
         try:
-            await run_session(device, recorder)
+            found = await find_watch()
+        except Exception as e:  # the Bluetooth adapter can be busy or still coming up
+            recorder.say_once(f"could not scan for the watch: {e}")
+            found = None
+        if found is None:
+            recorder.set_state(SEARCHING)
+            recorder.say_once("watch not found. Is it nearby, and is your phone or laptop disconnected from it?")
+            await asyncio.sleep(PAUSE_SECONDS)
+            continue
+        device, flags = found
+        recorder.seen = int(time.time())
+        if not wants_logger(flags):
+            recorder.set_state(WAITING)
+            recorder.say_once("watch found, not recording: waiting for it to be put on")
+            await asyncio.sleep(PAUSE_SECONDS)
+            continue
+        recorder.said = None
+        rows_before = recorder.rows
+        idle = False
+        try:
+            idle = await run_session(device, recorder)
         except Exception as e:  # BlueZ errors vary a lot; just retry
             print(f"{stamp()} connection problem: {e}")
-        recorder.set_connected(False)
-        if recorder.rows > rows_before:
+        recorder.set_state(WAITING if idle else SEARCHING)
+        if idle or recorder.rows > rows_before:
             delay = 5
+        if idle:
+            await asyncio.sleep(PAUSE_SECONDS)  # the watch's advert needs a moment to say it stopped
+            continue
         print(f"{stamp()} reconnecting in {delay} s")
         await asyncio.sleep(delay)
         delay = min(delay * 2, 60)

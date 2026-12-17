@@ -96,14 +96,16 @@ class CommandJsTest(unittest.TestCase):
 
 
 class WriteStatusTest(TempDirTest):
-    def test_writes_eight_keys_atomically(self):
+    def test_writes_ten_keys_atomically(self):
         path = self.dir / "watch-status.json"
         before = int(time.time())
         write_status(path, True, 1792025223, None, 78, True, False, True)
         status = json.loads(path.read_text())
         self.assertEqual(set(status), {"connected", "last_row", "awake", "battery", "charging", "recording",
-                                       "hold", "updated"})
+                                       "hold", "state", "seen", "updated"})
         self.assertIs(status["connected"], True)
+        self.assertEqual(status["state"], "connected")
+        self.assertIsNone(status["seen"])
         self.assertEqual(status["last_row"], 1792025223)
         self.assertIsNone(status["awake"])
         self.assertEqual(status["battery"], 78)
@@ -221,6 +223,60 @@ class RecorderTest(TempDirTest):
         self.assertIs(self.status()["connected"], True)
         self.recorder.set_connected(False)
         self.assertIs(self.status()["connected"], False)
+
+
+class AdvertTest(unittest.TestCase):
+    def test_flags_come_from_the_espruino_manufacturer_data(self):
+        self.assertEqual(watch_logger.advert_flags({0x0590: bytes([3])}), 3)
+        self.assertIsNone(watch_logger.advert_flags({0x004C: bytes([2])}))
+        self.assertIsNone(watch_logger.advert_flags({0x0590: b""}))
+        self.assertIsNone(watch_logger.advert_flags(None))
+
+    def test_connects_only_while_recording_or_when_the_watch_cannot_say(self):
+        self.assertTrue(watch_logger.wants_logger(2))
+        self.assertTrue(watch_logger.wants_logger(3))
+        self.assertTrue(watch_logger.wants_logger(None))  # an old watch app without the flags
+        self.assertFalse(watch_logger.wants_logger(0))
+        self.assertFalse(watch_logger.wants_logger(1))    # on a live charger
+        self.assertFalse(watch_logger.wants_logger(4))    # stopped by hand
+
+
+class LoggerStateTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.status_path = self.dir / "watch-status.json"
+        self.recorder = Recorder(self.status_path)
+
+    def status(self):
+        return json.loads(self.status_path.read_text())
+
+    def test_waiting_is_not_connected_and_keeps_when_the_watch_was_heard(self):
+        self.recorder.seen = 1792025000
+        self.recorder.set_state("waiting")
+        status = self.status()
+        self.assertEqual((status["state"], status["connected"], status["seen"]), ("waiting", False, 1792025000))
+
+    def test_connected_refreshes_seen_and_leaving_forgets_the_reading(self):
+        self.recorder.set_state("connected")
+        self.recorder.handle_line("PB,64,2")
+        status = self.status()
+        self.assertEqual((status["state"], status["connected"], status["battery"]), ("connected", True, 64))
+        self.assertGreaterEqual(status["seen"], int(time.time()) - 2)
+        self.recorder.set_state("waiting")
+        self.assertIsNone(self.status()["battery"])
+
+    def test_waiting_to_searching_keeps_nothing_stale_and_stays_disconnected(self):
+        self.recorder.set_state("waiting")
+        self.recorder.set_state("searching")
+        self.assertEqual((self.status()["state"], self.status()["connected"]), ("searching", False))
+
+    def test_say_once_prints_a_repeated_message_once(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.recorder.say_once("watch not found")
+            self.recorder.say_once("watch not found")
+            self.recorder.say_once("watch found")
+        self.assertEqual(len(out.getvalue().splitlines()), 2)
 
 
 class Clock12Test(unittest.TestCase):

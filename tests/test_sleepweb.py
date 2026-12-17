@@ -16,12 +16,13 @@ class TempHome(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         base = Path(self._tmp.name)
-        self._saved = {name: getattr(sleepweb, name) for name in ("BASE", "DATA_DIR", "SETTINGS", "DIARY", "WATCH_CHARGE")}
+        self._saved = {name: getattr(sleepweb, name) for name in ("BASE", "DATA_DIR", "SETTINGS", "DIARY", "WATCH_CHARGE", "WATCH_STATUS")}
         sleepweb.BASE = base
         sleepweb.DATA_DIR = base / "data"
         sleepweb.SETTINGS = base / "settings.json"
         sleepweb.DIARY = base / "data" / "diary.json"
         sleepweb.WATCH_CHARGE = base / "watch-charge.json"
+        sleepweb.WATCH_STATUS = base / "watch-status.json"
 
     def tearDown(self):
         for name, value in self._saved.items():
@@ -138,6 +139,39 @@ class WatchChargeTest(TempHome):
         state = sleepweb.watch_charge_state(self.NOW)
         self.assertIsNone(state["battery"])
         self.assertEqual(state["power"], "off")
+
+
+class LoggerStateTest(TempHome):
+    NOW = 1792025223
+
+    def write(self, **status):
+        sleepweb.WATCH_STATUS.write_text(json.dumps(status))
+
+    def test_no_status_file_means_not_running(self):
+        state = sleepweb.logger_state(self.NOW)
+        self.assertEqual((state["running"], state["state"], state["seen"]), (False, "searching", None))
+
+    def test_fresh_status_is_passed_on(self):
+        self.write(connected=True, state="connected", recording=True, hold=False, seen=self.NOW - 5,
+                   last_row=self.NOW - 8, updated=self.NOW - 5)
+        self.assertEqual(sleepweb.logger_state(self.NOW), {
+            "running": True, "state": "connected", "recording": True, "hold": False,
+            "seen": self.NOW - 5, "last_row": self.NOW - 8, "updated": self.NOW - 5})
+
+    def test_old_status_means_the_logger_has_stopped(self):
+        self.write(connected=False, state="waiting", updated=self.NOW - sleepweb.WATCH_STATUS_STALE_SECONDS - 1)
+        state = sleepweb.logger_state(self.NOW)
+        self.assertEqual((state["running"], state["state"]), (False, "waiting"))
+
+    def test_status_without_a_state_falls_back_to_connected(self):
+        self.write(connected=True, updated=self.NOW)
+        self.assertEqual(sleepweb.logger_state(self.NOW)["state"], "connected")
+        self.write(connected=False, state="napping", updated=self.NOW)
+        self.assertEqual(sleepweb.logger_state(self.NOW)["state"], "searching")
+
+    def test_junk_file_does_not_raise(self):
+        sleepweb.WATCH_STATUS.write_text("[1, 2]")
+        self.assertFalse(sleepweb.logger_state(self.NOW)["running"])
 
 
 class LightTest(TempHome):

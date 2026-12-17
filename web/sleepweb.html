@@ -127,6 +127,7 @@
 <div class="card">
   <h2>Sleep</h2>
   <div class="muted" id="status">Loading…</div>
+  <div class="muted" id="logger"></div>
   <div class="muted" id="watch"></div>
   <div class="row" id="pickrow" hidden>
     <label for="night">Night of</label>
@@ -308,6 +309,28 @@ async function loadWatch() {
       span.textContent = text + " · charge service not running?";
       $("watch").append(span);
     } else $("watch").textContent = text;
+  } catch { /* the next poll tries again */ }
+}
+
+// [text, is it live] for the logger line
+function loggerText(l) {
+  if (!l.running) return ["Logger not running. On the Pi: sudo systemctl restart sleeplog", false];
+  if (l.state === "connected") {
+    if (l.recording) return ["\u25cf Logger connected to the watch", true];
+    return [l.hold ? "Logger connected, but recording was stopped on the watch" : "Logger connected, waiting for the watch's data", false];
+  }
+  if (l.state === "waiting") return ["Logger ready: it starts when you put the watch on", false];
+  const seen = l.seen === null ? "" : ` (last heard ${ago(l.now - l.seen)})`;
+  return [`Logger can't find the watch${seen}. Is a phone or laptop connected to it?`, false];
+}
+
+async function loadLogger() {
+  try {
+    const [text, live] = loggerText(await (await fetch("/api/logger")).json());
+    const span = document.createElement("span");
+    span.className = live ? "live" : "stale";
+    span.textContent = text;
+    $("logger").replaceChildren(span);
   } catch { /* the next poll tries again */ }
 }
 
@@ -746,6 +769,8 @@ loadSettings();
 loadNights();
 loadLight();
 loadWatch();
+loadLogger();
+setInterval(loadLogger, 15000);
 setInterval(() => { loadNights(); loadLight(); loadWatch(); }, 60000);
 </script>
 </body>

@@ -1210,7 +1210,7 @@ def show_status(paths: Paths) -> int:
         last = f", last data {clock12(status.last_row)}" if status.last_row else ""
         print(f"Watch: connected{last}")
     else:
-        print("Watch: not connected. Start watch_logger.py at bedtime for light-sleep detection and the buzz.")
+        print("Watch: not connected. The sleeplog service connects once the watch is on your wrist and recording.")
     return 0
 
 
@@ -1249,7 +1249,7 @@ def show_simulation(paths: Paths, date: str) -> int:
 def send_test_buzz(paths: Paths) -> int:
     watch = WatchCommander(paths)
     if not watch.status().connected:
-        print("watch-status.json says the watch is not connected (is watch_logger.py running?). Trying anyway.")
+        print("watch-status.json says the watch is not connected (is it on your wrist and recording?). Trying anyway.")
     watch.send("buzz")
     sent = read_json(paths.cmd)
     started = time.monotonic()
@@ -1262,7 +1262,7 @@ def send_test_buzz(paths: Paths) -> int:
     if read_json(paths.cmd) == sent:
         paths.cmd.unlink(missing_ok=True)  # so it can't buzz later out of the blue
     print(f"The logger did not take the command within {TEST_BUZZ_WAIT_SECONDS} s, so it was withdrawn. "
-          "Start watch_logger.py and check the watch is connected: tail ~/sleeptracker/data/logger.log")
+          "Check the watch is recording and the logger is connected: journalctl -u sleeplog -n 20")
     return 1
 
 

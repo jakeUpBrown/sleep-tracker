@@ -112,6 +112,30 @@ sudo systemctl restart sleepwake
 sleep 2
 systemctl is-active --quiet sleepwake && echo "   running" || echo "   NOT running: check 'journalctl -u sleepwake -n 20'"
 
+echo "== Watch logger service (watch_logger.py)"
+sudo tee /etc/systemd/system/sleeplog.service > /dev/null <<SVC
+[Unit]
+Description=Sleep tracker watch logger
+After=bluetooth.target
+
+[Service]
+User=$(id -un)
+ExecStart=$VENV/bin/python -u $REPO/watch/watch_logger.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+SVC
+sudo systemctl daemon-reload
+# Only one process may talk to the watch: stop a logger left running by hand from before the service
+sudo systemctl stop sleeplog 2>/dev/null || true
+pkill -f watch_logger.py || true
+sudo systemctl enable --quiet sleeplog
+sudo systemctl start sleeplog
+sleep 2
+systemctl is-active --quiet sleeplog && echo "   running" || echo "   NOT running: check 'journalctl -u sleeplog -n 20'"
+
 echo "== Watch charge service (charge.py)"
 sudo tee /etc/systemd/system/sleepcharge.service > /dev/null <<SVC
 [Unit]
@@ -144,16 +168,12 @@ echo "Installed $(git -C "$REPO" log -1 --format='%h %s')"
 echo "Web app: http://$(hostname -I | awk '{print $1}'):8000"
 echo "Alarm:   $VENV/bin/python $REPO/wake/wake.py --status"
 echo "Charge:  $VENV/bin/python $REPO/charge/charge.py --status"
+echo "Logger:  journalctl -u sleeplog -n 20"
 
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
   if changed watch/pilog_install.js; then
     echo
     echo "ACTION: the watch app changed. Upload watch/pilog_install.js with the Espruino Web IDE (see README)."
-  fi
-  if changed watch/watch_logger.py && pgrep -f watch_logger.py > /dev/null; then
-    echo
-    echo "ACTION: watch_logger.py changed and the old one is still running. Restart it when you're not sleeping:"
-    echo "  pkill -f watch_logger.py"
   fi
 fi
 
