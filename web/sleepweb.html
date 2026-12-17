@@ -14,7 +14,13 @@
   h1 { font-size:20px; margin:4px 0 16px; }
   h2 { font-size:15px; margin:0 0 12px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:16px; max-width:640px; }
-  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:10px 0; }
+  /* padding, not margin: the gap stays 10px whether or not a row sits inside a fold */
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0; }
+  .fold { display:grid; grid-template-rows:1fr; }
+  .fold.closed { grid-template-rows:0fr; opacity:0; }
+  .fold > div { overflow:hidden; min-height:0; }
+  .ready .fold { transition:grid-template-rows .25s ease, opacity .25s ease; }
+  @media (prefers-reduced-motion: reduce) { .ready .fold { transition:none; } }
   label, .label { color:var(--dim); }
   .field { display:block; margin:14px 0 6px; }
   input[type=time], select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:10px; font-size:20px; padding:8px 10px; }
@@ -51,6 +57,14 @@
   .story { font-size:15px; margin:12px 0 0; }
   .live { color:#8bd48b; }
   .stale { color:var(--dim); }
+  .top { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 12px; max-width:640px; margin:4px 0 16px; }
+  .top h1 { margin:0; }
+  .pill { display:inline-flex; white-space:nowrap; align-items:center; gap:8px; border-radius:999px; padding:6px 14px; font-size:15px; font-weight:600; border:1px solid currentColor; }
+  .pill:before { content:""; width:10px; height:10px; border-radius:50%; background:currentColor; }
+  .pill.on { color:#8bd48b; }
+  .pill.off { color:#f07b7b; }
+  .pill.off:before { content:"\2715"; width:auto; height:auto; background:none; border-radius:0; font-size:13px; line-height:1; }
+  .pill.wait { color:var(--accent); }
   .seg { display:flex; }
   .seg button, .pills button { width:auto; margin:0; background:var(--bg); color:var(--text); border:1px solid var(--line); font-size:15px; }
   .seg button { padding:8px 18px; }
@@ -62,7 +76,10 @@
 </style>
 </head>
 <body>
-<h1>Sleep Tracker</h1>
+<div class="top">
+  <h1>Sleep Tracker</h1>
+  <div class="pill wait" id="logger" role="status">Checking the logger…</div>
+</div>
 
 <div class="card">
   <h2>Alarm</h2>
@@ -71,9 +88,10 @@
     <button type="button" id="lightOff">Turn light off</button>
   </div>
   <div class="row">
-    <label for="enabled">Smart alarm on</label>
+    <label for="enabled">Smart Alarm</label>
     <label class="switch"><input type="checkbox" id="enabled"><span class="slider"></span></label>
   </div>
+  <div class="fold closed" id="alarmFold"><div inert>
   <div class="row">
     <label for="alarm">Wake up by</label>
     <input type="time" id="alarm" value="06:30">
@@ -103,10 +121,13 @@
     <label for="sunrise">Sunrise light</label>
     <label class="switch"><input type="checkbox" id="sunrise"><span class="slider"></span></label>
   </div>
+  <div class="fold closed" id="brightnessFold"><div inert>
   <div class="row">
     <label for="brightness">Peak brightness</label>
     <span class="range"><input type="range" id="brightness" min="10" max="100" step="5" value="100"><output for="brightness" id="brightnessValue">100 %</output></span>
   </div>
+  </div></div>
+  </div></div>
   <div class="row">
     <label for="chargeMax">Charge the watch to</label>
     <select id="chargeMax">
@@ -127,7 +148,6 @@
 <div class="card">
   <h2>Sleep</h2>
   <div class="muted" id="status">Loading…</div>
-  <div class="muted" id="logger"></div>
   <div class="muted" id="watch"></div>
   <div class="row" id="pickrow" hidden>
     <label for="night">Night of</label>
@@ -192,12 +212,18 @@ const ago = s => s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago
 
 let settingsProblem = null; // why wake.py can't use settings.json, until the next save
 let sunrise = null; // { ramp, hold } minutes, from /api/settings
+function fold(id, open) {
+  $(id).classList.toggle("closed", !open);
+  $(id).firstElementChild.inert = !open;  // hidden controls must not take focus
+}
+
 function updateSummary() {
-  $("brightness").disabled = !$("sunrise").checked;
+  fold("alarmFold", $("enabled").checked);
+  fold("brightnessFold", $("sunrise").checked);
   $("brightnessValue").textContent = `${$("brightness").value} %`;
   if (!$("enabled").checked) {
     $("summary").textContent = settingsProblem
-      ? `Alarm is off because ${settingsProblem} in settings.json. Pick a time and save to fix it.`
+      ? `Alarm is off because ${settingsProblem} in settings.json. Switch it on, pick a time and save to fix it.`
       : "Alarm is off.";
     return;
   }
@@ -238,6 +264,7 @@ async function loadSettings() {
   selectValue($("chargeMax"), s.charge_max, "%");
   sunrise = { ramp: s.sunrise_ramp_minutes, hold: s.sunrise_hold_minutes };
   updateSummary();
+  requestAnimationFrame(() => document.body.classList.add("ready"));  // no animation for the first paint
 }
 
 async function saveSettings() {
@@ -312,26 +339,21 @@ async function loadWatch() {
   } catch { /* the next poll tries again */ }
 }
 
-// [text, is it live] for the logger line
+// [text, colour class] for the indicator at the top of the page
 function loggerText(l) {
-  if (!l.running) return ["Logger not running. On the Pi: sudo systemctl restart sleeplog", false];
-  if (l.state === "connected") {
-    if (l.recording) return ["\u25cf Logger connected to the watch", true];
-    return [l.hold ? "Logger connected, but recording was stopped on the watch" : "Logger connected, waiting for the watch's data", false];
-  }
-  if (l.state === "waiting") return ["Logger ready: it starts when you put the watch on", false];
-  const seen = l.seen === null ? "" : ` (last heard ${ago(l.now - l.seen)})`;
-  return [`Logger can't find the watch${seen}. Is a phone or laptop connected to it?`, false];
+  if (!l.running) return ["Logger not running", "off"];
+  if (l.state === "connected") return l.recording ? ["Logger is on", "on"] : ["Watch not recording", "wait"];
+  if (l.state === "waiting") return ["Watch ready", "wait"];
+  return ["Watch not found", "off"];
 }
 
 async function loadLogger() {
+  let text = "Can't reach the Pi", kind = "off";
   try {
-    const [text, live] = loggerText(await (await fetch("/api/logger")).json());
-    const span = document.createElement("span");
-    span.className = live ? "live" : "stale";
-    span.textContent = text;
-    $("logger").replaceChildren(span);
+    [text, kind] = loggerText(await (await fetch("/api/logger")).json());
   } catch { /* the next poll tries again */ }
+  $("logger").textContent = text;
+  $("logger").className = "pill " + kind;
 }
 
 let nights = [], now = 0, current = null;
@@ -770,7 +792,8 @@ loadNights();
 loadLight();
 loadWatch();
 loadLogger();
-setInterval(loadLogger, 15000);
+setInterval(loadLogger, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadLogger(); });  // phones pause timers in the background
 setInterval(() => { loadNights(); loadLight(); loadWatch(); }, 60000);
 </script>
 </body>
