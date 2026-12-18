@@ -6,13 +6,13 @@ A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and he
 |---|---|---|
 | `snooz/` | Pi | Pair with the SNOOZ and control it: on, off, volume, fades |
 | `watch/` | Watch and Pi | **Pi Sleep Log** watch app (recording and the alarm screen), plus `watch_logger.py` (the `sleeplog` service), which saves its data on the Pi, and `merge_pilog.py`, which fills a night the Pi missed from the watch's copy |
-| `analysis/` | Pi | `sleep_analysis.py`: finds sleep onset, light sleep and the moment to start the fade. Shared by the web app and the alarm so they always agree |
+| `analysis/` | Pi | `sleep_analysis.py`: finds sleep onset, light sleep and the moment to start the fade. Shared by the web app and the alarm so they always agree. `wake_v2/` is laptop-only: the scripts behind the v2 design doc, with their own README |
 | `wake/` | Pi | `wake.py`: the smart alarm service |
 | `sunrise/` | Pi | `sunrise.py`: drives the LED strip, for the alarm's sunrise and for tests |
 | `charge/` | Pi | `charge.py`: keeps the watch's battery at a cap while it sits in its dock, by switching the Pi's USB power |
 | `web/` | Pi | Phone web app: alarm settings, sleep diary and sleep charts |
 | `tests/` | Laptop | Unit tests, run with `python3 -m unittest discover -s tests` |
-| `docs/` | | `wake-prediction-research.md`: what the evidence says about timing a wake-up, which factors to add from the data already collected, and which new non-intrusive data is worth it. `watch-charging-design.md`: how the dock power control works and what the evidence says about the charge cap |
+| `docs/` | | `wake-prediction-research.md`: what the evidence says about timing a wake-up, which factors to add from the data already collected, and which new non-intrusive data is worth it. `wake-prediction-v2-design.md`: whether the alarm should predict the best wake time (the evidence says no), and the scheduled mode and nightly trial proposed instead. `watch-charging-design.md`: how the dock power control works and what the evidence says about the charge cap |
 | `install.sh` | Pi | Installs or updates everything on the Pi |
 
 ## Install on the Pi (first time)
@@ -250,6 +250,8 @@ Everything the Pi records is in `~/sleeptracker/data`. To analyse it on a laptop
 ```bash
 scp -r <user>@<pi-address>:sleeptracker/data "D:/Coding Projects/Github/sleep-tracker/"
 ```
+
+`python3 analysis/wake_v2/my_nights.py data` then replays the alarm on every copied night and summarises the wake logs (it only prints).
 
 ## Changing the code
 
