@@ -112,6 +112,47 @@ sudo systemctl restart sleepwake
 sleep 2
 systemctl is-active --quiet sleepwake && echo "   running" || echo "   NOT running: check 'journalctl -u sleepwake -n 20'"
 
+echo "== SNOOZ tab service (snooz_service.py)"
+sudo tee /etc/systemd/system/sleepsnooz.service > /dev/null <<SVC
+[Unit]
+Description=Sleep tracker SNOOZ control
+After=bluetooth.target
+
+[Service]
+User=$(id -un)
+ExecStart=$VENV/bin/python -u $REPO/snooz/snooz_service.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+SVC
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet sleepsnooz
+sudo systemctl restart sleepsnooz
+sleep 2
+systemctl is-active --quiet sleepsnooz && echo "   running" || echo "   NOT running: check 'journalctl -u sleepsnooz -n 20'"
+
+echo "== Lamp tab service (lamp.py)"
+sudo tee /etc/systemd/system/sleeplamp.service > /dev/null <<SVC
+[Unit]
+Description=Sleep tracker lamp control
+
+[Service]
+User=$(id -un)
+ExecStart=$VENV/bin/python -u $REPO/sunrise/lamp.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+SVC
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet sleeplamp
+sudo systemctl restart sleeplamp
+sleep 2
+systemctl is-active --quiet sleeplamp && echo "   running" || echo "   NOT running: check 'journalctl -u sleeplamp -n 20'"
+
 echo "== Watch logger service (watch_logger.py)"
 sudo tee /etc/systemd/system/sleeplog.service > /dev/null <<SVC
 [Unit]
@@ -169,6 +210,8 @@ echo "Web app: http://$(hostname -I | awk '{print $1}'):8000"
 echo "Alarm:   $VENV/bin/python $REPO/wake/wake.py --status"
 echo "Charge:  $VENV/bin/python $REPO/charge/charge.py --status"
 echo "Logger:  journalctl -u sleeplog -n 20"
+echo "SNOOZ:   journalctl -u sleepsnooz -n 20"
+echo "Lamp:    journalctl -u sleeplamp -n 20"
 
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
   if changed watch/pilog_install.js; then

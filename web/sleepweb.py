@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Small web app on the Pi: set the alarm, keep a sleep diary and look at each night's watch data.
+"""Small web app on the Pi: set the alarm, keep a sleep diary, look at each night's watch data, and control
+the SNOOZ and the lamp.
 
 Usage:
   python3 sleepweb.py              serve on port 8000
@@ -12,6 +13,7 @@ The watch's battery and dock power come from ~/sleeptracker/watch-charge.json, w
 writes every minute.
 Sleep data comes from the watch logger's ~/sleeptracker/data/watch-YYYY-MM-DD.csv files,
 diary entries go to ~/sleeptracker/data/diary.json.
+The SNOOZ and Lamp tabs queue commands for snooz_service.py and lamp.py (see control/mailbox.py).
 Uses only the Python standard library, so it runs with the system python3.
 """
 import json
@@ -30,6 +32,10 @@ from analysis.sleep_analysis import (  # noqa: E402
     ALARM_TIME_RE, CHARGE_MIN_MAX, DEFAULT_SETTINGS, SUNRISE_HOLD_MINUTES, SUNRISE_MIN_BRIGHTNESS, SUNRISE_RAMP_MINUTES,
     alarm_unix_for_night, analyze, clean_settings, read_rows, simulate_wake, tuning_from_settings,
 )
+from control import mailbox  # noqa: E402
+from snooz.snooz_schedule import (  # noqa: E402
+    FADE_CHOICES, MAX_SCHEDULES, check_schedules, next_event, stored_schedules,
+)
 
 BASE = Path.home() / "sleeptracker"
 DATA_DIR = BASE / "data"
@@ -41,11 +47,15 @@ WATCH_STATUS = BASE / "watch-status.json"
 WATCH_STATUS_STALE_SECONDS = 90  # watch_logger.py writes at least every 30 s
 LOGGER_STATES = ("searching", "waiting", "connected")
 LIGHT_CMD = "light-cmd.json"  # in BASE; wake.py reads it each tick
+SERVICE_STALE_SECONDS = 90  # snooz_service.py and lamp.py write every 20 s, but one connection try can take 60 s
+TAB_MARKER_SECONDS = 10
 PAGE = Path(__file__).with_name("sleepweb.html")
 # [0-9], not \d: \d also matches other scripts' digits, such as full-width ２０２６
 NIGHT_RE = re.compile(r"watch-([0-9]{4}-[0-9]{2}-[0-9]{2})\.csv$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 NOTES_MAX_CHARS = 2000
+COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
+LAMP_MIN_BRIGHTNESS = 5  # as lamp.py
 
 _diary_lock = threading.Lock()
 # path -> (key, summary). The page polls every minute, so only files that changed are re-read.
@@ -281,6 +291,95 @@ def logger_state(now: float) -> dict:
     }
 
 
+# ---------- SNOOZ and lamp tabs ----------
+
+def service_status(name: str, now: float) -> dict:
+    status = mailbox.read_json(BASE / name) or {}
+    updated = status.get("updated")
+    running = mailbox.number(updated) and abs(now - updated) <= SERVICE_STALE_SECONDS
+    return {**status, "running": running, "now": int(now)}
+
+
+def mark_snooz_tab_open(now: float) -> None:
+    """snooz_service.py holds the SNOOZ's one Bluetooth connection only while this marker is fresh."""
+    marker = BASE / mailbox.SNOOZ_OPEN
+    try:
+        if abs(now - marker.stat().st_mtime) < TAB_MARKER_SECONDS:
+            return
+    except OSError:
+        pass
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+
+
+def snooz_state(now: float) -> dict:
+    schedules = stored_schedules(mailbox.read_json(BASE / mailbox.SNOOZ_SETTINGS))
+    upcoming = next_event(schedules, now)
+    return {**service_status(mailbox.SNOOZ_STATUS, now), "schedules": schedules,
+            "next": {"t": upcoming.t, "kind": upcoming.kind} if upcoming else None,
+            "fade_choices": FADE_CHOICES, "max_schedules": MAX_SCHEDULES}
+
+
+def save_schedules(body: dict, now: float) -> dict:
+    settings = {"schedules": check_schedules(body.get("schedules")), "updated": int(now)}
+    BASE.mkdir(parents=True, exist_ok=True)
+    write_atomic(BASE / mailbox.SNOOZ_SETTINGS, settings)
+    return settings
+
+
+def _flag(body: dict, key: str) -> bool:
+    if not isinstance(body.get(key), bool):
+        raise ValueError(f"{key} must be true or false")
+    return body[key]
+
+
+def _percent(body: dict, key: str, low: int, high: int) -> int:
+    return whole_number(body.get(key), low, high, f"{key} must be a whole number from {low} to {high}")
+
+
+def snooz_command(body: dict) -> dict:
+    name = body.get("cmd")
+    if name in ("power", "night_mode"):
+        value = _flag(body, "value")
+    elif name == "volume":
+        value = _percent(body, "value", 1, 10)
+    elif name == "light":
+        value = _percent(body, "value", 0, 100)
+    elif name == "timer":
+        value = _percent(body, "value", 0, 720)
+    else:
+        raise ValueError("unknown SNOOZ command")
+    return {"cmd": name, "value": value}
+
+
+def lamp_command(body: dict) -> dict:
+    name = body.get("cmd")
+    if name == "off":
+        return {"cmd": name}
+    if name == "sunrise":
+        return {"cmd": name, "minutes": _percent(body, "minutes", 1, 60)}
+    if name == "auto_off":
+        return {"cmd": name, "minutes": _percent(body, "minutes", 0, 720)}
+    if name != "set":
+        raise ValueError("unknown lamp command")
+    command = {"cmd": name}
+    if "on" in body:
+        command["on"] = _flag(body, "on")
+    if "brightness" in body:
+        command["brightness"] = _percent(body, "brightness", LAMP_MIN_BRIGHTNESS, 100)
+    if "tone" in body:
+        command["tone"] = _percent(body, "tone", 0, 100)
+    if "color" in body:
+        if not isinstance(body["color"], str) or not COLOR_RE.fullmatch(body["color"]):
+            raise ValueError("color must look like #ffb060")
+        command["color"] = body["color"]
+    if "mode" in body:
+        if body["mode"] not in ("tone", "color"):
+            raise ValueError("mode must be tone or color")
+        command["mode"] = body["mode"]
+    return command
+
+
 # ---------- nights ----------
 
 def night_path(date: str) -> Path:
@@ -404,6 +503,42 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
 <path d="M60 20a30 30 0 1 0 16 46A26 26 0 0 1 60 20z" fill="#f2c46d"/></svg>"""
 
 
+# ---------- saving ----------
+# each takes the request's JSON object and returns (response, line for the log)
+
+def post_settings(body: dict) -> tuple[dict, str]:
+    result = save_settings(body)
+    return result, f"settings changed: {json.dumps(result)}"
+
+
+def post_diary(body: dict) -> tuple[dict, str]:
+    date, entry = save_diary(body)
+    return {"date": date, "entry": entry}, f"diary saved for {date}"
+
+
+def post_light_off(_body: dict) -> tuple[dict, str]:
+    return send_light_off(time.time()), "sunrise light off requested from the app"
+
+
+def post_snooz(body: dict) -> tuple[dict, str]:
+    command = snooz_command(body)
+    return {"id": mailbox.send(BASE / mailbox.SNOOZ_COMMANDS, command, time.time())}, f"SNOOZ: {command}"
+
+
+def post_schedules(body: dict) -> tuple[dict, str]:
+    result = save_schedules(body, time.time())
+    return result, f"SNOOZ schedules saved: {len(result['schedules'])}"
+
+
+def post_lamp(body: dict) -> tuple[dict, str]:
+    command = lamp_command(body)
+    return {"id": mailbox.send(BASE / mailbox.LAMP_COMMANDS, command, time.time())}, f"lamp: {command}"
+
+
+POSTS = {"/api/settings": post_settings, "/api/diary": post_diary, "/api/light-off": post_light_off,
+         "/api/snooz": post_snooz, "/api/snooz-schedules": post_schedules, "/api/lamp": post_lamp}
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, status: int, body, ctype: str = "application/json") -> None:
         if not isinstance(body, (bytes, str)):
@@ -429,6 +564,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {**watch_charge_state(time.time()), "now": int(time.time())})
             elif url.path == "/api/logger":
                 self.send(200, {**logger_state(time.time()), "now": int(time.time())})
+            elif url.path == "/api/snooz":
+                mark_snooz_tab_open(time.time())
+                self.send(200, snooz_state(time.time()))
+            elif url.path == "/api/lamp":
+                self.send(200, service_status(mailbox.LAMP_STATUS, time.time()))
             elif url.path == "/api/nights":
                 self.send(200, {"now": int(time.time()), "nights": list_nights()})
             elif url.path == "/api/night":
@@ -445,8 +585,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404, {"error": "no data for that night"})
 
     def do_POST(self) -> None:
-        path = urlparse(self.path).path
-        if path not in ("/api/settings", "/api/diary", "/api/light-off"):
+        post = POSTS.get(urlparse(self.path).path)
+        if post is None:
             self.send(404, {"error": "not found"})
             return
         try:
@@ -454,16 +594,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("expected a JSON object")
-            if path == "/api/settings":
-                result = save_settings(body)
-                note = f"settings changed: {json.dumps(result)}"
-            elif path == "/api/light-off":
-                result = send_light_off(time.time())
-                note = "sunrise light off requested from the app"
-            else:
-                date, entry = save_diary(body)
-                result = {"date": date, "entry": entry}
-                note = f"diary saved for {date}"
+            result, note = post(body)
         except (ValueError, TypeError) as e:
             self.send(400, {"error": str(e)})
             return

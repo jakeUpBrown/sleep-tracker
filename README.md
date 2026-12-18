@@ -4,13 +4,14 @@ A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and he
 
 | Folder | Runs on | What it does |
 |---|---|---|
-| `snooz/` | Pi | Pair with the SNOOZ and control it: on, off, volume, fades |
+| `snooz/` | Pi | Pair with the SNOOZ and control it: on, off, volume, fades. `snooz_service.py` (the `sleepsnooz` service) runs the web app's SNOOZ tab, its sleep timer and its schedules |
 | `watch/` | Watch and Pi | **Pi Sleep Log** watch app (recording and the alarm screen), plus `watch_logger.py` (the `sleeplog` service), which saves its data on the Pi, and `merge_pilog.py`, which fills a night the Pi missed from the watch's copy |
 | `analysis/` | Pi | `sleep_analysis.py`: finds sleep onset, light sleep and the moment to start the fade. Shared by the web app and the alarm so they always agree. `wake_v2/` is laptop-only: the scripts behind the v2 design doc, with their own README |
 | `wake/` | Pi | `wake.py`: the smart alarm service |
-| `sunrise/` | Pi | `sunrise.py`: drives the LED strip, for the alarm's sunrise and for tests |
+| `sunrise/` | Pi | `sunrise.py`: drives the LED strip, for the alarm's sunrise and for tests. `lamp.py` (the `sleeplamp` service) runs the web app's Lamp tab |
+| `control/` | Pi | `mailbox.py`: the small files the web app, the SNOOZ and lamp services and the alarm use to talk to each other |
 | `charge/` | Pi | `charge.py`: keeps the watch's battery at a cap while it sits in its dock, by switching the Pi's USB power |
-| `web/` | Pi | Phone web app: alarm settings, sleep diary and sleep charts |
+| `web/` | Pi | Phone web app: alarm settings, sleep diary and sleep charts, plus tabs that control the SNOOZ and the lamp |
 | `tests/` | Laptop | Unit tests, run with `python3 -m unittest discover -s tests` |
 | `docs/` | | `wake-prediction-research.md`: what the evidence says about timing a wake-up, which factors to add from the data already collected, and which new non-intrusive data is worth it. `wake-prediction-v2-design.md`: whether the alarm should predict the best wake time (the evidence says no), and the scheduled mode and nightly trial proposed instead. `watch-charging-design.md`: how the dock power control works and what the evidence says about the charge cap |
 | `install.sh` | Pi | Installs or updates everything on the Pi |
@@ -25,7 +26,7 @@ git clone https://github.com/jakeUpBrown/sleep-tracker.git ~/sleeptracker/code
 ~/sleeptracker/code/install.sh
 ```
 
-`install.sh` asks for your password once (for `sudo`). It turns Bluetooth on, puts the Python packages in `~/snooz-env`, sets the web app, the smart alarm (the `sleepwake` service) and the watch logger (the `sleeplog` service) to start at boot, installs the watch charge control switched off (see [Watch charging](#watch-charging)), and prints the web app's address. The alarm is on for 6:30 AM from the start: change the time or switch it off on the web app's Alarm card.
+`install.sh` asks for your password once (for `sudo`). It turns Bluetooth on, puts the Python packages in `~/snooz-env`, sets the web app, the smart alarm (the `sleepwake` service), the watch logger (the `sleeplog` service) and the SNOOZ and lamp controls (the `sleepsnooz` and `sleeplamp` services) to start at boot, installs the watch charge control switched off (see [Watch charging](#watch-charging)), and prints the web app's address. The alarm is on for 6:30 AM from the start: change the time or switch it off on the web app's Alarm card.
 
 If the repo is private, the Pi needs to sign in to GitHub before `git clone` will work. Run `sudo apt install -y gh && gh auth login`, pick GitHub.com, HTTPS and "Login with a web browser", and enter the code it shows on your phone.
 
@@ -48,7 +49,7 @@ On the Pi:
 cd ~/sleeptracker/code && git pull && ./install.sh
 ```
 
-It restarts the web app, the alarm service, the watch logger and the charge service (so run it by day, not while a night is being recorded: the logger drops the watch for a few seconds). The alarm keeps the settings saved in the web app (on for 6:30 AM if none were ever saved). If the update changed something that it can't update for you, it says so at the end:
+It restarts the web app, the alarm service, the watch logger, the SNOOZ and lamp services and the charge service (so run it by day, not while a night is being recorded: the logger drops the watch for a few seconds). A lamp that was on goes off. The alarm keeps the settings saved in the web app (on for 6:30 AM if none were ever saved). If the update changed something that it can't update for you, it says so at the end:
 
 - **"the watch app changed"**: upload it again (see [Watch app](#watch-app-banglejs-2) below).
 - **"reboot the Pi"**: the LED strip's boot settings changed (the first time only). Run `sudo reboot`.
@@ -94,7 +95,7 @@ Pin 1 of the chip is next to its notch; pin 1 of the Pi is at the end of the hea
 ~/snooz-env/bin/python ~/sleeptracker/code/sunrise/sunrise.py off               # all LEDs off
 ```
 
-Don't run these while the alarm's sunrise is on: both would be writing to the strip. Add `--fake` to print the colours instead of lighting the strip. A different strip goes in `settings.json` (see [below](#where-things-live-on-the-pi)).
+Don't run these while the alarm's sunrise is on: both would be writing to the strip. The web app's Lamp tab is no problem: it gives up the strip while any of them runs. Add `--fake` to print the colours instead of lighting the strip. A different strip goes in `settings.json` (see [below](#where-things-live-on-the-pi)).
 
 For the plywood box prototype, [`enclosure/side-vent/`](enclosure/side-vent/) has a printable vent grille for the box sides, with fitting steps and a heat soak test, and [`enclosure/base-plate/`](enclosure/base-plate/) has a printable plate that holds the Pi and the breadboard on the box floor, and [`enclosure/led-spacer/`](enclosure/led-spacer/) has printable spacers for the LED's aluminum sheet.
 
@@ -141,7 +142,7 @@ If the Pi lost the watch during the night, put the watch's copy back into that n
 
 The sunrise light runs alongside, on its own clock: from 6:00 AM it ramps from deep red through orange to warm white, full by 6:30 AM, whatever the light-sleep watching does, and stays on until 7:30 AM. It turns off sooner with **Turn light off** in the web app, or when you switch the alarm off. Pressing the watch button doesn't turn it off. If the strip fails, it tries again up to 3 times while there is time.
 
-For this to work the SNOOZ has to be on at bedtime (its own button, or `snooz_ctl.py on 40`), and the watch has to be on your wrist and recording for the light-sleep part and the buzz. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. Switching the alarm off during the window or the fade and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off while the watch is buzzing silences it for good.
+For this to work the SNOOZ has to be on at bedtime and stay on until the alarm (its own button, or the web app's SNOOZ tab), and the watch has to be on your wrist and recording for the light-sleep part and the buzz. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. Switching the alarm off during the window or the fade and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off while the watch is buzzing silences it for good.
 
 Checks you can run over SSH:
 
@@ -182,12 +183,34 @@ Whenever the service can't be sure (no reading for 10 minutes, at start, at exit
 Open the address `install.sh` printed (like `http://192.168.1.42:8000`) in Chrome on your phone, then tap ⋮ > **Add to Home screen**.
 
 - Reserve the Pi's IP address in your router so the address doesn't change.
+- **Tabs**: **Sleep** has the alarm, the charts and the diary; **SNOOZ** and **Lamp** control the two devices directly (see [below](#snooz-tab)). The address remembers the tab, so `http://<pi-address>:8000/#snooz` opens the SNOOZ one.
 - **Indicator beside the title**: green **Logger is on**, red **Watch not found**, or yellow **Watch ready** while the watch is found but not recording. It updates every 5 seconds without a reload.
 - **Alarm card**: turn the smart alarm on or off and set the wake-up time, smart wake window and fade length, switch the sunrise light on or off and set its peak brightness, and set how far to charge the watch. While the light is on, a **Turn light off** button appears; `wake.py` acts on it within about 10 seconds. Saving writes `~/sleeptracker/settings.json`, which `wake.py` picks up within seconds.
 - **Sleep card**: shows "Recording now" while the logger is getting data, the watch's battery and whether the dock is powered, and charts each night. The **Sleep depth** chart is the night at a glance: one line from Deep at the bottom to Awake at the top, built from how far movement and heart rate sit above their resting levels, averaged over a few minutes, with awake stretches at the top and detected light sleep never below the Light line. The dashed green line is a textbook sleep cycle (90 minutes by default, deep sleep early and REM late) laid from the time you fell asleep, to compare the night against. It is a reference, not a measurement: real cycles vary and wrist data cannot tell REM from deep sleep. The **Movement and heart rate** chart below shows the raw signals; shaded stretches are light sleep (gold) and awake (grey). On both, dashed lines mark falling asleep and waking up and the gold "fade" line and band show when the fade would start and end with your current settings. If the alarm ran that night, purple lines labelled faded (or fade failed), buzz and button show what it really did. The sentence under the charts says the same in words.
 - **Diary card**: for the night picked above, note melatonin, whether you were sober, a 1 to 10 rating and anything else. It takes a few seconds each morning and is the ground truth for judging whether the light-sleep detection is right. Saved to `~/sleeptracker/data/diary.json`.
 - **Away from home**: install Tailscale on the Pi and your phone. Run `curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`, then `sudo tailscale serve --bg 8000`. That gives the app a private HTTPS address, and on HTTPS it also opens full screen like a real app. Don't open a port on your router instead.
 - **Service commands**: `systemctl status sleepweb` checks it, and `journalctl -u sleepweb -n 20` shows the log, including each settings change.
+
+### SNOOZ tab
+
+It does what the SNOOZ phone app does, over the Pi's Bluetooth (pair the SNOOZ with the Pi once first, see [SNOOZ](#snooz)):
+
+- **Power and volume**, 1 to 10 as in the app. Changes made on the SNOOZ's own buttons show up too.
+- **Sleep timer**: 15 minutes to 2 hours, or any length up to 12 hours. It fades out over the last 30 seconds.
+- **Button lights**: on or off, brightness, and night mode.
+- **Schedules**: up to 7, each with its days, an on time, an off time or both, a volume and a fade of up to 5 minutes. An off time earlier than the on time is the next morning. They run on the Pi, not on the SNOOZ, so also switch off any schedules you made in the SNOOZ app. If the SNOOZ can't be reached, the Pi keeps trying for 5 minutes and then says so on the tab. After a power cut, schedules wait until the Pi has fetched the time from the internet.
+
+The SNOOZ takes one Bluetooth connection at a time. The Pi connects when you open the tab (allow a few seconds), and lets go about 30 seconds after you leave it, so the phone app still works the rest of the time. The alarm has priority: for its fade it takes the SNOOZ away from the tab. A timer or schedule that turns the SNOOZ off before your alarm leaves nothing to fade, so you would wake to the light and the watch buzz only.
+
+Not there: the app's decibel meter and nursery calibration (they use the phone's microphone), firmware updates, and the Pro and Breez's tone and fan controls.
+
+### Lamp tab
+
+Uses the LED strip as a lamp: on or off, brightness, a color from the sunrise (deep red to warm white) or any other color, a turn-off timer, and a sunrise of 1 to 30 minutes to watch on demand. `max_amps` limits it as it does the alarm's sunrise.
+
+The alarm has priority here too. When its sunrise starts it takes the strip over, even if the lamp is on, and the tab only offers **Turn light off** until it ends. The lamp then stays off until you switch it on again.
+
+`systemctl status sleepsnooz` and `systemctl status sleeplamp` check the two services, and `journalctl -u sleepsnooz -n 20` (or `sleeplamp`) shows what they did.
 
 ### SNOOZ
 
@@ -197,7 +220,7 @@ Pair it once. Close the SNOOZ phone app, hold the SNOOZ power button for about 5
 ~/snooz-env/bin/python ~/sleeptracker/code/snooz/snooz_pair.py
 ```
 
-To control it:
+To control it without the web app:
 
 ```bash
 ~/snooz-env/bin/python ~/sleeptracker/code/snooz/snooz_ctl.py on 40       # on at volume 40
@@ -217,6 +240,11 @@ To control it:
 | `~/sleeptracker/watch-status.json` | Written by the logger: what it is doing (searching, waiting, connected), when the watch was last heard, when did data last arrive, when was the button pressed, battery level and charger state |
 | `~/sleeptracker/watch-cmd.json` | Written by `wake.py` when it wants the watch to buzz; the logger sends it on and deletes it |
 | `~/sleeptracker/light-cmd.json` | Written by the web app's **Turn light off**; `wake.py` turns the light off and deletes it |
+| `~/sleeptracker/snooz-settings.json` | The SNOOZ schedules from the web app |
+| `~/sleeptracker/snooz-status.json`, `lamp-status.json` | Written by `snooz_service.py` and `lamp.py`: the device's state, the timer, any problem |
+| `~/sleeptracker/snooz-cmd/`, `lamp-cmd/` | Commands from the SNOOZ and Lamp tabs, one file each; the services act on them and delete them |
+| `~/sleeptracker/snooz-claim.json`, `lamp-claim.json` | There while `snooz_ctl.py` or `sunrise.py` has the device to itself |
+| `~/sleeptracker/snooz-tab-open` | Touched by the web app while the SNOOZ tab is on screen |
 | `~/sleeptracker/watch-charge.json` | Written by `charge.py` every minute: the watch's battery, whether the dock is powered, any problem |
 | `~/sleeptracker/charge-cmd.json` | Written by `charge.py --on`, `--off` and `--auto`; the service acts on it and deletes it |
 | `~/snooz-env/` | Python packages for the Bluetooth scripts |
@@ -225,6 +253,8 @@ To control it:
 | `/etc/systemd/system/sleepweb.service` | Starts the web app at boot (written by `install.sh`) |
 | `/etc/systemd/system/sleepwake.service` | Starts the smart alarm at boot (written by `install.sh`) |
 | `/etc/systemd/system/sleeplog.service` | Starts the watch logger at boot (written by `install.sh`) |
+| `/etc/systemd/system/sleepsnooz.service` | Starts the SNOOZ control at boot (written by `install.sh`) |
+| `/etc/systemd/system/sleeplamp.service` | Starts the lamp control at boot (written by `install.sh`) |
 | `/etc/systemd/system/sleepcharge.service` | Starts the watch charge control at boot (written by `install.sh`) |
 | `/etc/udev/rules.d/52-usb.rules` | Lets `charge.py` switch the Pi's USB hub without sudo (written by `install.sh`) |
 
@@ -258,6 +288,7 @@ scp -r <user>@<pi-address>:sleeptracker/data "D:/Coding Projects/Github/sleep-tr
 - **Watch app**: edit the readable sources in `watch/src/`, then run `python3 watch/build_installer.py` to rebuild `watch/pilog_install.js`, and commit both. Bump `VERSION` in the build script when the app changes.
 - **Web app**: it uses only the Python standard library. To try it on a laptop, run `python3 web/sleepweb.py --port 8000`. It reads and writes `~/sleeptracker` on whatever machine it runs on. To have something to look at, make a synthetic night first: `python3 analysis/make_test_night.py --date 2026-10-13 --out ~/sleeptracker/data --turnover-at 06:08` (the turnover time has to fall inside the night, and it won't overwrite an existing file).
 - **Sunrise**: `sunrise.py ... --fake` prints the colours instead of driving the strip, so the ramp can be checked on a laptop. `wake.py` is the only process that drives the strip during an alarm; the web app asks it to turn the light off through `light-cmd.json`.
+- **SNOOZ and Lamp tabs**: run `python3 snooz/snooz_service.py --fake` and `python3 sunrise/lamp.py --fake` beside the web app to try them on a laptop with a pretend SNOOZ and a lamp that prints its colours.
 - **Watch charging**: `charge.py --dry-run` runs the controller on a laptop with the USB switch replaced by printed messages (it still scans for the watch, so it needs `bleak`, and it reads the real `settings.json` and logger status); its state and command files go to a `charge-dry-run` folder under `~/sleeptracker`. The decision rules are in `desired_power()` and tested in `tests/test_charge.py`.
 - **Alarm and analysis**: `wake.py` and the web app share `analysis/sleep_analysis.py`, so a change to the detection shows up in both the chart overlay and the live alarm. `wake.py --dry-run` runs the alarm loop on a laptop with the SNOOZ and watch replaced by printed messages; its wake logs go to a `sleepwake-dry-run` folder in the system temp directory, not to `~/sleeptracker/data`.
 - **Tests**: `python3 -m unittest discover -s tests -v` from the repo root. No packages needed.

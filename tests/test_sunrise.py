@@ -1,6 +1,7 @@
 import io
 import signal
 import sys
+import tempfile
 import types
 import unittest
 from contextlib import redirect_stdout
@@ -9,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from control.mailbox import claimed  # noqa: E402
 from sunrise.sunrise import (  # noqa: E402
     AMPS_IDLE_PER_LED, DEFAULT_STRIP, FRAME_REPEATS, RAMP_HOLD_SECONDS, Light, NeoPixelStrip, dither,
     estimate_amps, frame, intensity, level_at, main, ramp_color, strip_config, target_levels,
@@ -52,6 +54,13 @@ class RecordingStrip:
                 break
             current = pixels
         return current
+
+
+class ClaimPath:
+    def claim_path(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return Path(tmp.name) / "lamp-claim.json"
 
 
 def lit(pixels):
@@ -315,7 +324,7 @@ class RunTest(unittest.TestCase):
         self.assertFalse(lit(strip.shown[-1][1]))
 
 
-class CommandTest(unittest.TestCase):
+class CommandTest(ClaimPath, unittest.TestCase):
     def test_ramp_minutes_compresses_the_ramp(self):
         clock = FakeClock(START)
         code, strip, _ = run_main(["ramp", "--minutes", "1"], clock, settings={"sunrise_brightness": 100})
@@ -356,7 +365,7 @@ class CommandTest(unittest.TestCase):
     def test_unopenable_strip_exits_2(self):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch("sunrise.sunrise.NeoPixelStrip", side_effect=OSError("no SPI")):
-            code = main(["off"], settings={})
+            code = main(["off"], settings={}, claim_path=self.claim_path())
         self.assertEqual(code, 2)
         self.assertEqual(len(out.getvalue().strip().splitlines()), 1)
 
@@ -369,7 +378,7 @@ class CommandTest(unittest.TestCase):
         self.assertRegex(first, r"^\d{1,2}:\d\d:\d\d [AP]M  rgbw [\d. ]+  \d+\.\d\d A$")
 
 
-class NeoPixelStripTest(unittest.TestCase):
+class NeoPixelStripTest(ClaimPath, unittest.TestCase):
     def fake_modules(self):
         made = []
 
@@ -415,8 +424,13 @@ class NeoPixelStripTest(unittest.TestCase):
         modules, made = self.fake_modules()
         out = io.StringIO()
         with mock.patch.dict(sys.modules, modules), redirect_stdout(out):
-            code = main(["test"], clock=lambda: START, sleep=lambda s: None, settings={})
+            claim = self.claim_path()
+            held = []
+            code = main(["test"], clock=lambda: START, sleep=lambda s: held.append(claimed(claim, START)), settings={},
+                        claim_path=claim)
         self.assertEqual(code, 0)
+        self.assertTrue(held and all(held))  # lamp.py stays off the strip for as long as this runs
+        self.assertFalse(claim.exists())
         self.assertEqual(made[0].shows, 2 * FRAME_REPEATS)
         self.assertEqual(made[0].buf, [(0, 0, 0, 0)] * 60)
 

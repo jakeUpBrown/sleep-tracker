@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Interactive SNOOZ control. Connects to the SNOOZ saved by snooz_pair.py,
-stays connected, and lets you type commands until you quit."""
+stays connected, and lets you type commands until you quit. The web app's SNOOZ tab and the alarm's fade
+can't use the SNOOZ meanwhile."""
 import asyncio
 import json
 import sys
@@ -23,6 +24,9 @@ from pysnooz import (
     turn_off,
     turn_on,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from control import mailbox  # noqa: E402
 
 CONFIG = Path.home() / "snooz.json"
 
@@ -90,6 +94,16 @@ async def connect() -> SnoozDevice:
 
 
 async def main() -> None:
+    claim = mailbox.BASE / mailbox.SNOOZ_CLAIM
+    mailbox.claim(claim, 24 * 3600)
+    try:
+        await asyncio.sleep(2)  # for snooz_service.py to let go of it
+        await menu()
+    finally:
+        mailbox.release(claim)
+
+
+async def menu() -> None:
     device = await connect()
     # Fetching device info forces the connection now instead of on the first command.
     await device.async_get_info()

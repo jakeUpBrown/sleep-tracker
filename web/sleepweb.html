@@ -8,7 +8,7 @@
 <link rel="icon" href="/icon.svg">
 <title>Sleep Tracker</title>
 <style>
-  :root { --bg:#11131a; --card:#1b1e28; --line:#2c3040; --text:#e8e9ee; --dim:#9a9fb0; --accent:#f2c46d; --hr:#e57373; --mov:#7fa7e8; --act:#c39bf0; --cycle:#6fc3a0; }
+  :root { color-scheme:dark; --bg:#11131a; --card:#1b1e28; --line:#2c3040; --text:#e8e9ee; --dim:#9a9fb0; --accent:#f2c46d; --hr:#e57373; --mov:#7fa7e8; --act:#c39bf0; --cycle:#6fc3a0; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui, sans-serif; padding:16px 16px 40px; }
   h1 { font-size:20px; margin:4px 0 16px; }
@@ -73,6 +73,36 @@
   .pills { display:grid; grid-template-columns:repeat(10, 1fr); gap:4px; }
   .pills button { padding:8px 0; border-radius:999px; }
   .seg button.on, .pills button.on { background:var(--accent); border-color:var(--accent); color:#1a1a1a; }
+  [hidden] { display:none !important; }
+  .tabs { display:flex; gap:4px; max-width:640px; margin:0 0 16px; padding:4px; background:var(--card); border-radius:12px; position:sticky; top:0; z-index:1; box-shadow:0 4px 12px rgba(0,0,0,.35); }
+  .tabs a { flex:1; text-align:center; padding:9px 0; border-radius:9px; color:var(--dim); text-decoration:none; font-weight:600; }
+  .tabs a[aria-current] { background:var(--line); color:var(--text); }
+  .deviceState { min-height:1.4em; margin:0 0 4px; }
+  .problem { color:#f07b7b; font-size:14px; margin:4px 0; }
+  .power { display:grid; place-items:center; width:112px; height:112px; margin:12px auto 16px; padding:0; border-radius:50%; background:var(--bg); color:var(--dim); border:2px solid var(--line); transition:background .2s, color .2s, box-shadow .2s; }
+  .power svg { width:44px; height:44px; fill:none; stroke:currentColor; stroke-width:2.4; stroke-linecap:round; }
+  .power[aria-pressed=true] { background:var(--glow, var(--accent)); border-color:transparent; color:#1a1a1a; box-shadow:0 0 28px -4px var(--glow, var(--accent)); }
+  .wide { max-width:none; }
+  .row .range output { min-width:3.2em; }
+  .tone { -webkit-appearance:none; appearance:none; height:14px; border-radius:999px; background:linear-gradient(90deg, #ff2000, #ff5a1a 30%, #ff8a35 55%, #ffb765 80%, #ffe3bd); }
+  .tone::-webkit-slider-thumb { -webkit-appearance:none; width:26px; height:26px; border-radius:50%; background:#fff; border:3px solid var(--card); box-shadow:0 0 0 1px var(--line); }
+  .tone::-moz-range-thumb { width:22px; height:22px; border-radius:50%; background:#fff; border:3px solid var(--card); }
+  input[type=color] { width:64px; height:40px; padding:3px; background:var(--bg); border:1px solid var(--line); border-radius:10px; }
+  input[type=number] { width:5.5em; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:10px; font-size:16px; padding:8px 10px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; }
+  .chips button { flex:1; width:auto; margin:0; padding:9px 2px; min-width:54px; font-size:14px; white-space:nowrap; }
+  button.plain { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  .inline { width:auto; margin:0; padding:9px 16px; font-size:15px; }
+  .schedule { border:1px solid var(--line); border-radius:12px; padding:8px 12px 12px; margin:0 0 12px; }
+  .schedule input[type=time], .schedule select { font-size:16px; }
+  .days { display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; padding:5px 0; }
+  .days button { margin:0; padding:8px 0; width:auto; border-radius:999px; font-size:14px; background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  .days button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#1a1a1a; }
+  fieldset { border:0; margin:0; padding:0; min-width:0; }
+  fieldset:disabled { opacity:.5; }
+  fieldset:disabled .power { opacity:1; }
+  :focus-visible { outline:2px solid var(--mov); outline-offset:2px; }
+  .switch input:focus-visible + .slider { outline:2px solid var(--mov); outline-offset:2px; }
 </style>
 </head>
 <body>
@@ -81,11 +111,18 @@
   <div class="pill wait" id="logger" role="status">Checking the logger…</div>
 </div>
 
+<nav class="tabs" aria-label="Sections">
+  <a href="#sleep" aria-current="page">Sleep</a>
+  <a href="#snooz">SNOOZ</a>
+  <a href="#lamp">Lamp</a>
+</nav>
+
+<main id="tab-sleep">
 <div class="card">
   <h2>Alarm</h2>
-  <div class="lightOn" id="lightBox" hidden>
-    <div class="summary" id="lightNote"></div>
-    <button type="button" id="lightOff">Turn light off</button>
+  <div class="lightOn lightBox" hidden>
+    <div class="summary lightNote"></div>
+    <button type="button" class="lightOff">Turn light off</button>
   </div>
   <div class="row">
     <label for="enabled">Smart Alarm</label>
@@ -199,6 +236,123 @@
   <button id="dSave" disabled>Save</button>
   <div class="muted" id="dSaved"></div>
 </div>
+</main>
+
+<main id="tab-snooz" hidden>
+<div class="card">
+  <h2>SNOOZ</h2>
+  <div class="deviceState" id="szState" role="status">Connecting…</div>
+  <div class="problem" id="szProblem" hidden></div>
+  <fieldset id="szControls">
+    <button type="button" class="power" id="szPower" aria-pressed="false" aria-label="SNOOZ power"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 6.8a8 8 0 1 0 11 0"/></svg></button>
+    <div class="row">
+      <label for="szVolume">Volume</label>
+      <span class="range wide"><input type="range" id="szVolume" min="1" max="10" step="1" value="4"><output for="szVolume" id="szVolumeValue">–</output></span>
+    </div>
+  </fieldset>
+</div>
+
+<div class="card">
+  <h2>Sleep timer</h2>
+  <div id="szTimerOn" hidden>
+    <div class="summary" id="szTimerNote"></div>
+    <button type="button" class="plain" id="szTimerCancel">Cancel timer</button>
+  </div>
+  <div id="szTimerOff">
+    <div class="chips" id="szTimerChips"></div>
+    <div class="row">
+      <label for="szTimerMinutes">Other length</label>
+      <span><input type="number" id="szTimerMinutes" min="1" max="720" inputmode="numeric" placeholder="min"> <button type="button" class="inline" id="szTimerStart">Start</button></span>
+    </div>
+  </div>
+  <div class="muted">Fades out over the last 30 seconds.</div>
+</div>
+
+<div class="card">
+  <h2>Button lights</h2>
+  <fieldset id="szLights">
+    <div class="row">
+      <label for="szLight">Lights</label>
+      <label class="switch"><input type="checkbox" id="szLight"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <label for="szBrightness">Brightness</label>
+      <span class="range"><input type="range" id="szBrightness" min="5" max="100" step="5" value="50"><output for="szBrightness" id="szBrightnessValue">–</output></span>
+    </div>
+    <div class="row">
+      <label for="szNight">Night mode (dims the lights)</label>
+      <label class="switch"><input type="checkbox" id="szNight"><span class="slider"></span></label>
+    </div>
+  </fieldset>
+</div>
+
+<div class="card">
+  <h2>Schedules</h2>
+  <div class="summary" id="szNext"></div>
+  <div class="problem" id="szScheduleProblem" hidden></div>
+  <div id="szSchedules"></div>
+  <button type="button" class="plain" id="szAdd">Add a schedule</button>
+  <button type="button" id="szSave" disabled>Save schedules</button>
+  <div class="muted" id="szSaved"></div>
+  <p class="muted">The smart alarm wakes you by fading the SNOOZ out, so a timer or schedule that turns it off before your alarm leaves only the light and the watch buzz.</p>
+</div>
+</main>
+
+<main id="tab-lamp" hidden>
+<div class="card">
+  <h2>Lamp</h2>
+  <div class="lightOn lightBox" hidden>
+    <div class="summary lightNote"></div>
+    <button type="button" class="lightOff">Turn light off</button>
+  </div>
+  <div class="deviceState" id="lpState" role="status">Loading…</div>
+  <div class="problem" id="lpProblem" hidden></div>
+  <fieldset id="lpControls">
+    <button type="button" class="power" id="lpPower" aria-pressed="false" aria-label="Lamp power"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.5 6.8a8 8 0 1 0 11 0"/></svg></button>
+    <div class="row">
+      <label for="lpBrightness">Brightness</label>
+      <span class="range wide"><input type="range" id="lpBrightness" min="5" max="100" step="1" value="50"><output for="lpBrightness" id="lpBrightnessValue">–</output></span>
+    </div>
+    <div class="row">
+      <span class="label">Color</span>
+      <div class="seg" id="lpMode"><button type="button" data-v="tone">Sunrise</button><button type="button" data-v="color">Any color</button></div>
+    </div>
+    <div class="row" id="lpToneRow">
+      <label for="lpTone">Red to warm white</label>
+      <span class="range wide"><input type="range" class="tone" id="lpTone" min="0" max="100" step="1" value="100"></span>
+    </div>
+    <div class="row" id="lpColorRow" hidden>
+      <label for="lpColor">Pick a color</label>
+      <input type="color" id="lpColor" value="#ffb060">
+    </div>
+  </fieldset>
+</div>
+
+<div class="card">
+  <h2>Turn off after</h2>
+  <fieldset id="lpAuto">
+    <div class="chips" id="lpAutoChips"></div>
+  </fieldset>
+  <div class="muted" id="lpAutoNote"></div>
+</div>
+
+<div class="card">
+  <h2>Play a sunrise</h2>
+  <fieldset id="lpSunrise">
+    <div class="row">
+      <label for="lpMinutes">Length</label>
+      <select id="lpMinutes" class="small">
+        <option value="1">1 min</option>
+        <option value="5">5 min</option>
+        <option value="10">10 min</option>
+        <option value="30">30 min</option>
+      </select>
+    </div>
+    <button type="button" id="lpPlay">Start sunrise</button>
+  </fieldset>
+  <div class="muted">Goes from deep red to warm white at the brightness set above, then stays on. Your alarm's own sunrise always takes over the lamp when it starts.</div>
+</div>
+</main>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -288,12 +442,13 @@ async function saveSettings() {
 }
 
 let lightOffPressed = 0; // Date.now() of the last "Turn light off" press
+const each = (selector, change) => document.querySelectorAll(selector).forEach(change); // the box is on two tabs
 function showLight(l) {
-  $("lightBox").hidden = !l.on;
+  each(".lightBox", box => { box.hidden = !l.on; });
   if (!l.on) { lightOffPressed = 0; return; }
   const turning = Date.now() - lightOffPressed < 120000; // wake.py ignores a command older than 120 s
-  $("lightNote").textContent = turning ? "Turning off…" : `Sunrise light is on until ${at(l.off_at)}.`;
-  $("lightOff").disabled = turning;
+  each(".lightNote", note => { note.textContent = turning ? "Turning off…" : `Sunrise light is on until ${at(l.off_at)}.`; });
+  each(".lightOff", button => { button.disabled = turning; });
 }
 
 async function loadLight() {
@@ -301,12 +456,12 @@ async function loadLight() {
 }
 
 async function lightOff() {
-  $("lightOff").disabled = true;
+  each(".lightOff", button => { button.disabled = true; });
   try {
     if (!(await fetch("/api/light-off", { method: "POST" })).ok) throw new Error();
   } catch {
-    $("lightNote").textContent = "Not sent: can't reach the Pi.";
-    $("lightOff").disabled = false;
+    each(".lightNote", note => { note.textContent = "Not sent: can't reach the Pi."; });
+    each(".lightOff", button => { button.disabled = false; });
     return;
   }
   lightOffPressed = Date.now();
@@ -393,8 +548,7 @@ async function showNight(date) {
   $("sHr").textContent = n.hr_avg ?? "–";
   $("sLow").textContent = n.hr_min ?? "–";
   $("detail").hidden = false;
-  drawDepth(d);
-  drawChart(d);
+  drawCharts();
   $("depthNote").textContent = depthNote(a);
   $("story").textContent = story(d, n);
   fillDiary(date, d.diary);
@@ -495,6 +649,12 @@ function story(d, n) {
   const light = d.actual?.light;
   if (typeof light?.started === "number") parts.push(lightLine(light));
   return parts.join(" ");
+}
+
+function drawCharts() {
+  if (!current || !$("depth").clientWidth) return; // nothing to measure while another tab is showing
+  drawDepth(current);
+  drawChart(current);
 }
 
 const L = 44, R = 8; // chart margins, the same on both charts so their time axes line up
@@ -734,7 +894,7 @@ function markSaved(date, sent) {
 }
 
 function renderDiary() {
-  for (const seg of document.querySelectorAll(".seg")) {
+  for (const seg of document.querySelectorAll(".seg[data-key]")) {
     for (const b of seg.children) {
       const on = String(diary[seg.dataset.key]) === b.dataset.v;
       b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
@@ -769,7 +929,7 @@ for (let i = 1; i <= 10; i++) {
   b.onclick = () => { diary.rating = diary.rating === i ? null : i; diary.dirty = true; renderDiary(); };
   $("rating").append(b);
 }
-for (const seg of document.querySelectorAll(".seg")) {
+for (const seg of document.querySelectorAll(".seg[data-key]")) {
   seg.onclick = e => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -781,19 +941,324 @@ for (const seg of document.querySelectorAll(".seg")) {
 $("notes").oninput = () => { diary.dirty = true; };
 $("dSave").onclick = saveDiary;
 
+// ---------- SNOOZ and lamp tabs ----------
+
+// One device behind a control tab. Its controls show what was asked for until the Pi says it has dealt with
+// the command (last_id), so they don't jump back while the SNOOZ is still connecting.
+function device(url, render) {
+  const d = { status: null, error: null };
+  let sending = 0, lastId = 0, askedAt = 0, polling = false, queued = null, timer = null;
+  d.settled = () => !sending && !queued && (d.status.last_id >= lastId || Date.now() - askedAt > 90000);
+  d.poll = async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      d.status = await (await fetch(url)).json();
+      d.error = d.error === UNREACHABLE ? null : d.error;
+    } catch { d.error = UNREACHABLE; }
+    polling = false;
+    render(d);
+  };
+  d.send = async body => {
+    sending++; askedAt = Date.now();
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const answer = await r.json();
+      if (r.ok) lastId = answer.id;
+      d.error = r.ok ? null : `Not sent: ${answer.error}`;
+    } catch { d.error = UNREACHABLE; }
+    sending--;
+    setTimeout(d.poll, 400);
+  };
+  d.drag = body => { // a slider being dragged: at most five commands a second, always ending on the last value
+    queued = body;
+    timer ??= setTimeout(() => { const last = queued; queued = timer = null; d.send(last); }, 200);
+  };
+  return d;
+}
+
+const UNREACHABLE = "Can't reach the Pi.";
+const pressed = (b, on) => b.setAttribute("aria-pressed", on);
+const isPressed = b => b.getAttribute("aria-pressed") === "true";
+function show(id, text) { $(id).textContent = text || ""; $(id).hidden = !text; }
+function minutesLeft(until, now) { const m = Math.max(1, Math.ceil((until - now) / 60)); return m < 60 ? `${m} min` : hm(m); }
+
+function chips(id, lengths, pick) {
+  for (const minutes of lengths) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "plain"; b.textContent = minutes < 60 ? `${minutes} min` : `${minutes / 60} h`;
+    b.onclick = () => pick(minutes);
+    $(id).append(b);
+  }
+}
+
+const snooz = device("/api/snooz", renderSnooz);
+
+function snoozText(s) {
+  if (!s.running) return "The SNOOZ service isn't running on the Pi.";
+  if (s.state === "busy") return "In use by the alarm or a script.";
+  if (s.state === "not_found") return "Not connected.";
+  if (s.state !== "connected") return "Connecting…";
+  if (s.fade) return `Fading ${s.fade.kind} until ${at(s.fade.end)}.`;
+  return s.on ? "On" : "Off";
+}
+
+function renderSnooz(d) {
+  const s = d.status;
+  show("szProblem", d.error || (s?.running && s.problem));
+  if (!s) return;
+  const usable = s.running && s.state !== "busy";
+  $("szState").textContent = snoozText(s);
+  $("szControls").disabled = $("szLights").disabled = !usable;
+  $("szTimerOn").hidden = !s.timer_end;
+  $("szTimerOff").hidden = !!s.timer_end;
+  if (s.timer_end) $("szTimerNote").textContent = `Turns off at ${at(s.timer_end)} (${minutesLeft(s.timer_end, s.now)} left).`;
+  show("szScheduleProblem", s.schedule_problem);
+  $("szNext").textContent = !s.next ? "No schedule is on."
+    : `Next: turns ${s.next.kind} ${new Date(s.next.t * 1000).toLocaleDateString([], { weekday: "long" })} at ${at(s.next.t)}.`;
+  if (!schedulesDirty) loadSchedules(s);
+  if (!d.settled()) return;
+  pressed($("szPower"), s.on === true);
+  if (s.volume != null) { $("szVolume").value = Math.round(s.volume / 10); $("szVolumeValue").textContent = $("szVolume").value; }
+  $("szLight").checked = s.light_on === true;
+  if (s.light_brightness > 0) $("szBrightness").value = s.light_brightness;
+  $("szBrightnessValue").textContent = s.light_on ? `${s.light_brightness} %` : "off";
+  $("szNight").checked = s.night_mode === true;
+}
+
+$("szPower").onclick = () => {
+  const on = !isPressed($("szPower"));
+  pressed($("szPower"), on);
+  snooz.send({ cmd: "power", value: on });
+};
+$("szVolume").oninput = () => {
+  $("szVolumeValue").textContent = $("szVolume").value;
+  snooz.drag({ cmd: "volume", value: Number($("szVolume").value) });
+};
+$("szLight").onchange = () => snooz.send({ cmd: "light", value: $("szLight").checked ? Number($("szBrightness").value) : 0 });
+$("szBrightness").oninput = () => {
+  $("szBrightnessValue").textContent = `${$("szBrightness").value} %`;
+  $("szLight").checked = true; $("szNight").checked = false;
+  snooz.drag({ cmd: "light", value: Number($("szBrightness").value) });
+};
+$("szNight").onchange = () => snooz.send({ cmd: "night_mode", value: $("szNight").checked });
+chips("szTimerChips", [15, 30, 45, 60, 120], minutes => snooz.send({ cmd: "timer", value: minutes }));
+$("szTimerStart").onclick = () => {
+  const minutes = Number($("szTimerMinutes").value);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720) { show("szProblem", "Set the timer to between 1 and 720 minutes."); return; }
+  snooz.send({ cmd: "timer", value: minutes });
+};
+$("szTimerCancel").onclick = () => snooz.send({ cmd: "timer", value: 0 });
+
+// ----- schedules: edited on the page, then saved together -----
+
+const DAYS = [["M", "Monday"], ["T", "Tuesday"], ["W", "Wednesday"], ["T", "Thursday"], ["F", "Friday"], ["S", "Saturday"], ["S", "Sunday"]];
+const fadeLabel = s => !s ? "None" : s < 60 ? `${s} s` : `${s / 60} min`;
+let schedules = [], schedulesDirty = false, schedulesShown = null, fadeChoices = [], maxSchedules = 0;
+
+function loadSchedules(s) {
+  fadeChoices = s.fade_choices; maxSchedules = s.max_schedules;
+  const key = JSON.stringify(s.schedules);
+  if (key === schedulesShown) return; // rebuilding would drop the focus
+  schedulesShown = key;
+  schedules = JSON.parse(key);
+  drawSchedules();
+}
+
+function editSchedules() {
+  schedulesDirty = true;
+  $("szSave").disabled = false;
+  $("szSaved").textContent = "Not saved yet.";
+}
+
+function labelled(text, control) {
+  const row = document.createElement("label");
+  row.className = "row";
+  row.append(text, control);
+  return row;
+}
+
+function picker(options, value, change) {
+  const select = document.createElement("select");
+  for (const [v, text] of options) select.add(new Option(text, v));
+  select.value = String(value);
+  select.onchange = () => { change(Number(select.value)); editSchedules(); };
+  return select;
+}
+
+function timeBox(value, change) {
+  const input = document.createElement("input");
+  input.type = "time"; input.value = value ?? "";
+  input.oninput = () => { change(input.value || null); editSchedules(); };
+  return input;
+}
+
+function scheduleCard(s, i) {
+  const card = document.createElement("div");
+  card.className = "schedule";
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", `Schedule ${i + 1}`);
+
+  const toggle = document.createElement("span"), box = document.createElement("input"), slider = document.createElement("span");
+  toggle.className = "switch"; slider.className = "slider";
+  box.type = "checkbox"; box.checked = s.enabled;
+  box.onchange = () => { s.enabled = box.checked; editSchedules(); };
+  toggle.append(box, slider);
+
+  const days = document.createElement("div");
+  days.className = "days";
+  DAYS.forEach(([letter, name], day) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = letter; b.setAttribute("aria-label", name);
+    pressed(b, s.days.includes(day));
+    b.onclick = () => {
+      s.days = s.days.includes(day) ? s.days.filter(d => d !== day) : [...s.days, day].sort();
+      pressed(b, s.days.includes(day)); editSchedules();
+    };
+    days.append(b);
+  });
+
+  const remove = document.createElement("button");
+  remove.type = "button"; remove.className = "plain"; remove.textContent = "Delete schedule";
+  remove.onclick = () => { schedules.splice(i, 1); editSchedules(); drawSchedules(); };
+
+  card.append(labelled(`Schedule ${i + 1}`, toggle), days,
+    labelled("Turn on at", timeBox(s.on, v => { s.on = v; })),
+    labelled("Turn off at", timeBox(s.off, v => { s.off = v; })),
+    labelled("Volume", picker([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(v => [v, v]), s.volume, v => { s.volume = v; })),
+    labelled("Fade", picker(fadeChoices.map(v => [v, fadeLabel(v)]), s.fade_seconds, v => { s.fade_seconds = v; })),
+    remove);
+  return card;
+}
+
+function drawSchedules() {
+  $("szSchedules").replaceChildren(...schedules.map(scheduleCard));
+  $("szAdd").hidden = schedules.length >= maxSchedules;
+}
+
+$("szAdd").onclick = () => {
+  schedules.push({ enabled: true, days: [0, 1, 2, 3, 4, 5, 6], on: "22:00", off: null, volume: Number($("szVolume").value), fade_seconds: 30 });
+  editSchedules(); drawSchedules();
+};
+$("szSave").onclick = async () => {
+  $("szSave").disabled = true;
+  const sent = JSON.stringify(schedules);
+  try {
+    const r = await fetch("/api/snooz-schedules", { method: "POST", headers: { "Content-Type": "application/json" }, body: `{"schedules":${sent}}` });
+    const answer = await r.json();
+    $("szSaved").textContent = r.ok ? `Saved at ${clock(new Date())}.` : `Not saved: ${answer.error}`;
+    if (r.ok && JSON.stringify(schedules) === sent) { schedulesDirty = false; schedulesShown = null; snooz.poll(); return; }
+  } catch { $("szSaved").textContent = `Not saved. ${UNREACHABLE}`; }
+  $("szSave").disabled = false;
+};
+
+// ----- the lamp -----
+
+const lamp = device("/api/lamp", renderLamp);
+let lampMode = "tone";
+
+function screenColor() { // roughly what the strip shows, for the power button's glow
+  if (lampMode === "color") return $("lpColor").value;
+  const stops = [[0, 255, 32, 0], [30, 255, 90, 26], [55, 255, 138, 53], [80, 255, 183, 101], [100, 255, 227, 189]];
+  const tone = Number($("lpTone").value), i = Math.max(1, stops.findIndex(s => s[0] >= tone));
+  const [a, b] = [stops[i - 1], stops[i]], t = (tone - a[0]) / (b[0] - a[0]);
+  return `rgb(${[1, 2, 3].map(c => Math.round(a[c] + (b[c] - a[c]) * t)).join()})`;
+}
+
+function showLampControls() {
+  $("lpBrightnessValue").textContent = `${$("lpBrightness").value} %`;
+  for (const b of $("lpMode").children) { b.classList.toggle("on", b.dataset.v === lampMode); pressed(b, b.dataset.v === lampMode); }
+  $("lpToneRow").hidden = lampMode !== "tone";
+  $("lpColorRow").hidden = lampMode !== "color";
+  $("lpPower").style.setProperty("--glow", screenColor());
+}
+
+function lampText(s) {
+  if (!s.running) return "The lamp service isn't running on the Pi.";
+  if (s.busy) return "The alarm's sunrise or a script is using the light.";
+  if (s.sunrise_full) return `Sunrise playing, full at ${at(s.sunrise_full)}.`;
+  return s.on ? "On" : "Off";
+}
+
+function renderLamp(d) {
+  const s = d.status;
+  show("lpProblem", d.error || (s?.running && !s.busy && s.problem));
+  if (!s) return;
+  const usable = s.running && !s.busy;
+  $("lpState").textContent = lampText(s);
+  $("lpControls").disabled = $("lpSunrise").disabled = !usable;
+  $("lpAuto").disabled = !usable || !s.on;
+  $("lpAutoNote").textContent = s.off_at ? `Turns off at ${at(s.off_at)} (${minutesLeft(s.off_at, s.now)} left).`
+    : s.on ? "Stays on until you turn it off." : "Turn the lamp on first.";
+  if (!d.settled()) return;
+  pressed($("lpPower"), s.on === true);
+  if (s.brightness) {
+    $("lpBrightness").value = s.brightness; $("lpTone").value = s.tone; $("lpColor").value = s.color; lampMode = s.mode;
+  }
+  showLampControls();
+}
+
+// every "set" carries all the values, so a dropped one can't leave the lamp and the page apart
+const lampValues = () => ({ cmd: "set", brightness: Number($("lpBrightness").value), mode: lampMode, tone: Number($("lpTone").value), color: $("lpColor").value });
+
+$("lpPower").onclick = () => {
+  const on = !isPressed($("lpPower"));
+  pressed($("lpPower"), on);
+  lamp.send(on ? { ...lampValues(), on } : { cmd: "off" });
+};
+$("lpBrightness").oninput = () => { showLampControls(); lamp.drag({ cmd: "set", brightness: Number($("lpBrightness").value) }); };
+$("lpTone").oninput = $("lpColor").oninput = () => { showLampControls(); lamp.drag(lampValues()); };
+$("lpMode").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  lampMode = b.dataset.v;
+  showLampControls(); lamp.send(lampValues());
+};
+$("lpPlay").onclick = () => lamp.send({ cmd: "sunrise", minutes: Number($("lpMinutes").value) });
+chips("lpAutoChips", [15, 30, 60, 120], minutes => lamp.send({ cmd: "auto_off", minutes }));
+{
+  const never = document.createElement("button");
+  never.type = "button"; never.className = "plain"; never.textContent = "Never";
+  never.onclick = () => lamp.send({ cmd: "auto_off", minutes: 0 });
+  $("lpAutoChips").append(never);
+}
+
+// ---------- tabs ----------
+
+const TABS = ["sleep", "snooz", "lamp"];
+let tab = "sleep";
+function pollTab() { // the SNOOZ is only held while its tab is on screen
+  if (document.hidden) return;
+  if (tab === "snooz") snooz.poll();
+  if (tab === "lamp") { lamp.poll(); loadLight(); }
+}
+function showTab() {
+  const wanted = location.hash.slice(1);
+  tab = TABS.includes(wanted) ? wanted : "sleep";
+  for (const name of TABS) $(`tab-${name}`).hidden = name !== tab;
+  for (const a of document.querySelectorAll(".tabs a")) {
+    if (a.hash === `#${tab}`) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  if (tab === "sleep") drawCharts();
+  pollTab();
+}
+window.addEventListener("hashchange", () => { showTab(); window.scrollTo(0, 0); });
+
 $("enabled").onchange = $("alarm").oninput = $("window").onchange = $("fade").onchange = updateSummary;
 $("sunrise").onchange = $("brightness").oninput = updateSummary;
 $("save").onclick = saveSettings;
-$("lightOff").onclick = lightOff;
+each(".lightOff", button => { button.onclick = lightOff; });
 $("night").onchange = e => showNight(e.target.value);
-window.addEventListener("resize", () => { if (current) { drawDepth(current); drawChart(current); } });
+window.addEventListener("resize", drawCharts);
+showTab();
 loadSettings();
 loadNights();
 loadLight();
 loadWatch();
 loadLogger();
 setInterval(loadLogger, 5000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) loadLogger(); });  // phones pause timers in the background
+setInterval(pollTab, 2000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadLogger(); pollTab(); } });  // phones pause timers in the background
 setInterval(() => { loadNights(); loadLight(); loadWatch(); }, 60000);
 </script>
 </body>

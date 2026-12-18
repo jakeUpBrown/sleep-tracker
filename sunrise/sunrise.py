@@ -13,6 +13,7 @@ run is a function of the clock alone, so restarting it with the same arguments c
 SIGTERM or SIGINT turns the strip off and exits 0; a strip that can't be opened exits 2. --fake prints
 the colour and estimated current instead of driving the strip. The strip is set by the optional
 "sunrise" object in ~/sleeptracker/settings.json: {"leds": 60, "pixel_order": "GRBW", "max_amps": 3.0}.
+While it runs it holds a claim on the strip, which keeps lamp.py (the web app's Lamp tab) off it.
 """
 import argparse
 import json
@@ -25,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis.sleep_analysis import SUNRISE_MIN_BRIGHTNESS, SUNRISE_RAMP_MINUTES, clean_settings  # noqa: E402
+from control import mailbox  # noqa: E402
 
 SETTINGS = Path.home() / "sleeptracker" / "settings.json"
 DEFAULT_STRIP = {"leds": 60, "pixel_order": "GRBW", "max_amps": 3.0}
@@ -39,6 +41,7 @@ INTENSITY_EXPONENT = 2.2  # luminance = progress^2.2 looks like a steady rise to
 TEST_BRIGHTNESS = 10
 TEST_SECONDS = 5
 RAMP_HOLD_SECONDS = 10
+CLAIM_SLACK_SECONDS = 120
 FRAME_REPEATS = 5  # the strip now and then misses a frame, and one missed "off" would leave it lit
 REPEAT_GAP_SECONDS = 0.05
 
@@ -278,7 +281,16 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def main(argv=None, clock=time.time, sleep=time.sleep, settings=None, strip=None) -> int:
+def claim_strip(path: Path, args, now: float) -> None:
+    seconds = {"run": lambda: args.off - now, "ramp": lambda: args.minutes * 60}.get(args.command, lambda: 0)()
+    try:
+        mailbox.claim(path, seconds + CLAIM_SLACK_SECONDS, now)
+    except OSError as e:  # the sunrise must still run
+        say(f"could not claim the strip: {e}")
+
+
+def main(argv=None, clock=time.time, sleep=time.sleep, settings=None, strip=None,
+         claim_path=mailbox.BASE / mailbox.LAMP_CLAIM) -> int:
     args = parse_args(argv)
     settings = load_settings() if settings is None else settings
     config = strip_config(settings)
@@ -292,10 +304,15 @@ def main(argv=None, clock=time.time, sleep=time.sleep, settings=None, strip=None
         say(f"can't light {config['leds']} LEDs within max_amps {config['max_amps']:g} A: "
             f"their idle current alone uses it up")
         return 2
+    claims = strip is None and not args.fake
+    if claims:
+        claim_strip(claim_path, args, clock())
     try:
         strip = strip or open_strip(config, args.fake, clock, sleep)
     except Exception as e:  # ImportError off the Pi, OSError/RuntimeError/ValueError from SPI
         say(f"can't open the LED strip: {type(e).__name__}: {e}")
+        if claims:
+            mailbox.release(claim_path)
         return 2
     light = Light(strip, config)
     previous = {s: signal.signal(s, stop_on_signal) for s in STOP_SIGNALS}
@@ -307,6 +324,8 @@ def main(argv=None, clock=time.time, sleep=time.sleep, settings=None, strip=None
     finally:
         ignore_stop_signals()
         light.off()
+        if claims:
+            mailbox.release(claim_path)
         for s, handler in previous.items():
             signal.signal(s, handler)
 

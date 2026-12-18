@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -223,6 +224,63 @@ class LightTest(TempHome):
         self.assertEqual(command, {"cmd": "off", "sent": int(MORNING)})
         self.assertEqual(result, command)
         self.assertEqual(sorted(p.name for p in sleepweb.BASE.iterdir()), ["light-cmd.json"])
+
+
+class ControlTabsTest(TempHome):
+    SCHEDULE = {"enabled": True, "days": [4], "on": "21:00", "off": "07:00", "volume": 5, "fade_seconds": 60}
+
+    def test_commands_are_queued_for_the_services(self):
+        answer, _ = sleepweb.post_snooz({"cmd": "volume", "value": 7, "extra": 1})
+        folder = sleepweb.BASE / "snooz-cmd"
+        self.assertEqual(json.loads((folder / f"{answer['id']}.json").read_text()), {"cmd": "volume", "value": 7})
+        answer, _ = sleepweb.post_lamp({"cmd": "set", "on": True, "brightness": 40, "color": "#ff0000"})
+        self.assertEqual(json.loads((sleepweb.BASE / "lamp-cmd" / f"{answer['id']}.json").read_text()),
+                         {"cmd": "set", "on": True, "brightness": 40, "color": "#ff0000"})
+
+    def test_bad_commands_queue_nothing(self):
+        for body in ({}, {"cmd": "reboot"}, {"cmd": "power", "value": 1}, {"cmd": "volume", "value": 0},
+                     {"cmd": "volume", "value": 11}, {"cmd": "light", "value": 101}, {"cmd": "timer", "value": 721},
+                     {"cmd": "timer"}):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                sleepweb.post_snooz(body)
+        for body in ({}, {"cmd": "set", "brightness": 4}, {"cmd": "set", "tone": 101}, {"cmd": "set", "color": "red"},
+                     {"cmd": "set", "mode": "x"}, {"cmd": "set", "on": "yes"}, {"cmd": "sunrise", "minutes": 0},
+                     {"cmd": "auto_off"}):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                sleepweb.post_lamp(body)
+        self.assertEqual(list(sleepweb.BASE.iterdir()), [])
+
+    def test_lamp_minimum_brightness_matches_the_service(self):
+        from sunrise.lamp import MIN_BRIGHTNESS
+        self.assertEqual(sleepweb.LAMP_MIN_BRIGHTNESS, MIN_BRIGHTNESS)
+
+    def test_schedules_are_saved_and_come_back_with_the_next_one(self):
+        friday_8pm = datetime(2026, 12, 18, 20, 0).timestamp()
+        sleepweb.save_schedules({"schedules": [self.SCHEDULE]}, friday_8pm)
+        state = sleepweb.snooz_state(friday_8pm)
+        self.assertEqual(state["schedules"], [{**self.SCHEDULE, "id": 1}])
+        self.assertEqual(state["next"], {"t": int(friday_8pm) + 3600, "kind": "on"})
+        with self.assertRaises(ValueError):
+            sleepweb.save_schedules({"schedules": [{**self.SCHEDULE, "days": []}]}, friday_8pm)
+        self.assertEqual(len(sleepweb.snooz_state(friday_8pm)["schedules"]), 1)
+
+    def test_service_status_says_whether_it_is_running(self):
+        self.assertFalse(sleepweb.service_status("lamp-status.json", MORNING)["running"])
+        (sleepweb.BASE / "lamp-status.json").write_text(json.dumps({"on": True, "updated": MORNING - 30}))
+        status = sleepweb.service_status("lamp-status.json", MORNING)
+        self.assertEqual((status["running"], status["on"]), (True, True))
+        self.assertFalse(sleepweb.service_status("lamp-status.json", MORNING + 300)["running"])
+
+    def test_tab_marker_is_touched_only_when_it_is_getting_old(self):
+        now = datetime.now().timestamp()
+        sleepweb.mark_snooz_tab_open(now)
+        marker = sleepweb.BASE / "snooz-tab-open"
+        os.utime(marker, (now - 5, now - 5))
+        sleepweb.mark_snooz_tab_open(now)
+        self.assertAlmostEqual(marker.stat().st_mtime, now - 5, delta=1)
+        os.utime(marker, (now - 20, now - 20))
+        sleepweb.mark_snooz_tab_open(now)
+        self.assertGreater(marker.stat().st_mtime, now - 5)
 
 
 if __name__ == "__main__":
