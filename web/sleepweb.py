@@ -54,6 +54,8 @@ PAGE = Path(__file__).with_name("sleepweb.html")
 NIGHT_RE = re.compile(r"watch-([0-9]{4}-[0-9]{2}-[0-9]{2})\.csv$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 NOTES_MAX_CHARS = 2000
+HISTORY_PAGE = 14  # nights the History tab loads at a time
+HISTORY_PAGE_MAX = 60
 COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 LAMP_MIN_BRIGHTNESS = 5  # as lamp.py
 
@@ -555,7 +557,8 @@ def confident_hrs(rows, tuning: dict) -> list[float]:
     return [r.hr for r in rows if r.hr is not None and r.hr_conf >= tuning["hr_min_confidence"]]
 
 
-def night_summary(path: Path, date: str, tuning: dict) -> dict | None:
+def night_record(path: Path, date: str, tuning: dict) -> dict | None:
+    """The night's summary and its History graph, from one analysis."""
     stat = path.stat()
     # keyed on the effective tuning, not settings "updated": changing the alarm time doesn't
     # re-analyse every night, while a hand-edited "tuning" (which doesn't bump "updated") does
@@ -564,36 +567,74 @@ def night_summary(path: Path, date: str, tuning: dict) -> dict | None:
     if cached and cached[0] == key:
         return cached[1]
     rows = read_rows(path)
-    summary = None
+    record = None
     if rows:
         hrs = confident_hrs(rows, tuning)
-        summary = {
-            "date": date,
-            "start": rows[0].t,
-            "end": rows[-1].t,
-            "last_received": last_received(path, rows[-1].t),
-            "rows": len(rows),
-            "hr_avg": round(sum(hrs) / len(hrs)) if hrs else None,
-            "hr_min": round(min(hrs)) if hrs else None,
-            "asleep_minutes": analyze(rows, tuning)["asleep_minutes"],
+        analysis = analyze(rows, tuning)
+        record = {
+            "summary": {
+                "date": date,
+                "start": rows[0].t,
+                "end": rows[-1].t,
+                "last_received": last_received(path, rows[-1].t),
+                "rows": len(rows),
+                "hr_avg": round(sum(hrs) / len(hrs)) if hrs else None,
+                "hr_min": round(min(hrs)) if hrs else None,
+                "asleep_minutes": analysis["asleep_minutes"],
+            },
+            "graph": {
+                "onset": analysis["onset"],
+                "final_wake": analysis["final_wake"],
+                "depth": [[m["t"], depth] for m, depth in zip(analysis["minutes"], analysis["depth"])],
+            },
         }
-    _summaries[path] = (key, summary)
-    return summary
+    _summaries[path] = (key, record)
+    return record
+
+
+def night_files() -> list[tuple[str, Path]]:
+    """(date, file) of every night, newest first."""
+    found = ((NIGHT_RE.search(path.name), path) for path in DATA_DIR.glob("watch-*.csv"))
+    return sorted(((match.group(1), path) for match, path in found if match), reverse=True)
 
 
 def list_nights() -> list:
     tuning = tuning_from_settings(load_settings())
     diary = load_diary()
     nights = []
-    for path in sorted(DATA_DIR.glob("watch-*.csv"), reverse=True):
-        match = NIGHT_RE.search(path.name)
-        if not match:
+    for date, path in night_files():
+        record = night_record(path, date, tuning)
+        if record is None:
             continue
-        summary = night_summary(path, match.group(1), tuning)
-        if summary is None:
-            continue
-        nights.append({**summary, "rating": diary_rating(diary.get(summary["date"]))})
+        nights.append({**record["summary"], "rating": diary_rating(diary.get(date))})
     return nights
+
+
+def history_query(query: dict) -> tuple[str | None, int]:
+    before = query.get("before", [None])[0]
+    if before is not None and not DATE_RE.fullmatch(before):
+        raise ValueError("before must look like 2026-10-13")
+    limit = whole_number(query.get("limit", [HISTORY_PAGE])[0], 1, HISTORY_PAGE_MAX,
+                         f"limit must be a whole number from 1 to {HISTORY_PAGE_MAX}")
+    return before, limit
+
+
+def history(before: str | None = None, limit: int = HISTORY_PAGE) -> dict:
+    """One page of the History tab: the nights before a date, newest first, each with its depth graph."""
+    tuning = tuning_from_settings(load_settings())
+    diary = load_diary()
+    nights, more = [], False
+    for date, path in night_files():
+        if before is not None and date >= before:
+            continue
+        if len(nights) == limit:
+            more = True
+            break
+        record = night_record(path, date, tuning)
+        if record is None:
+            continue
+        nights.append({**record["summary"], "rating": diary_rating(diary.get(date)), "graph": record["graph"]})
+    return {"nights": nights, "more": more}
 
 
 def chart_minutes(rows, analysis: dict) -> list:
@@ -716,6 +757,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {"now": int(time.time()), "nights": list_nights()})
             elif url.path == "/api/night":
                 self.send(200, night_detail(parse_qs(url.query).get("date", [""])[0]))
+            elif url.path == "/api/history":
+                self.send(200, history(*history_query(parse_qs(url.query))))
             elif url.path == "/api/diary":
                 self.send(200, {"entries": diary_entries(parse_qs(url.query).get("date", [None])[0])})
             elif url.path == "/manifest.webmanifest":
@@ -726,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(404, {"error": "not found"})
         except FileNotFoundError:
             self.send(404, {"error": "no data for that night"})
+        except ValueError as e:
+            self.send(400, {"error": str(e)})
 
     def do_POST(self) -> None:
         post = POSTS.get(urlparse(self.path).path)

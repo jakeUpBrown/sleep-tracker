@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web"))
 
 import sleepweb  # noqa: E402
+from analysis.make_test_night import generate, write_csv  # noqa: E402  (sleepweb puts the repo root on the path)
 
 MORNING = datetime(2026, 10, 23, 6, 45).timestamp()  # before noon: belongs to the night of the 22nd
 
@@ -409,6 +410,56 @@ class ControlTabsTest(TempHome):
         os.utime(marker, (now - 20, now - 20))
         sleepweb.mark_snooz_tab_open(now)
         self.assertGreater(marker.stat().st_mtime, now - 5)
+
+
+class HistoryTest(TempHome):
+    DATES = ("2026-10-11", "2026-10-12", "2026-10-13")
+
+    def setUp(self):
+        super().setUp()
+        sleepweb._summaries.clear()
+        sleepweb.DATA_DIR.mkdir(parents=True)
+        for date in self.DATES:
+            write_csv(generate(date)[0], sleepweb.DATA_DIR / f"watch-{date}.csv")
+
+    def test_nights_come_newest_first_with_their_graph_and_rating(self):
+        sleepweb.save_diary({"date": "2026-10-12", "wake": {"rating": 7}}, now=MORNING)
+        page = sleepweb.history()
+        self.assertEqual([n["date"] for n in page["nights"]], sorted(self.DATES, reverse=True))
+        self.assertFalse(page["more"])
+        self.assertEqual([n["rating"] for n in page["nights"]], [None, 7, None])
+        night = page["nights"][0]
+        self.assertIsNotNone(night["graph"]["onset"])
+        self.assertGreater(night["asleep_minutes"], 0)
+
+    def test_graph_is_the_depth_line_of_the_sleep_tab(self):
+        graph = sleepweb.history(limit=1)["nights"][0]["graph"]
+        detail = sleepweb.night_detail("2026-10-13")
+        self.assertEqual(graph["depth"], [[m["t"], m["depth"]] for m in detail["minutes"]])
+        self.assertEqual((graph["onset"], graph["final_wake"]),
+                         (detail["analysis"]["onset"], detail["analysis"]["final_wake"]))
+
+    def test_pages_follow_on_from_the_oldest_night_listed(self):
+        first = sleepweb.history(limit=2)
+        self.assertEqual([n["date"] for n in first["nights"]], ["2026-10-13", "2026-10-12"])
+        self.assertTrue(first["more"])
+        rest = sleepweb.history(before="2026-10-12", limit=2)
+        self.assertEqual([n["date"] for n in rest["nights"]], ["2026-10-11"])
+        self.assertFalse(rest["more"])
+        self.assertEqual(sleepweb.history(before="2026-10-11"), {"nights": [], "more": False})
+
+    def test_empty_and_stray_files_are_left_out(self):
+        (sleepweb.DATA_DIR / "watch-2026-10-14.csv").write_text("")
+        (sleepweb.DATA_DIR / "watch-2026-10-13.csv.bak").write_text("")
+        self.assertEqual([n["date"] for n in sleepweb.history()["nights"]], sorted(self.DATES, reverse=True))
+
+    def test_query(self):
+        self.assertEqual(sleepweb.history_query({}), (None, sleepweb.HISTORY_PAGE))
+        self.assertEqual(sleepweb.history_query({"before": ["2026-10-12"], "limit": ["5"]}), ("2026-10-12", 5))
+        for bad in ({"before": ["yesterday"]}, {"limit": ["0"]}, {"limit": ["many"]},
+                    {"limit": [str(sleepweb.HISTORY_PAGE_MAX + 1)]}):
+            with self.assertRaises(ValueError, msg=bad):
+                sleepweb.history_query(bad)
 
 
 if __name__ == "__main__":

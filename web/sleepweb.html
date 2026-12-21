@@ -84,6 +84,11 @@
   .tabs { display:flex; gap:4px; max-width:640px; margin:0 0 16px; padding:4px; background:var(--card); border-radius:12px; position:sticky; top:0; z-index:1; box-shadow:0 4px 12px rgba(0,0,0,.35); }
   .tabs a { flex:1; text-align:center; padding:9px 0; border-radius:9px; color:var(--dim); text-decoration:none; font-weight:600; }
   .tabs a[aria-current] { background:var(--line); color:var(--text); }
+  .night { display:block; color:inherit; text-decoration:none; }
+  .night .row { padding:0; }
+  .night canvas { height:130px; margin-top:8px; }
+  #hStatus { margin:0 0 12px; }
+  #hMore { max-width:640px; margin:0; }
   .deviceState { min-height:1.4em; margin:0 0 4px; }
   .problem { color:#f07b7b; font-size:14px; margin:4px 0; }
   .power { display:grid; place-items:center; width:112px; height:112px; margin:12px auto 16px; padding:0; border-radius:50%; background:var(--bg); color:var(--dim); border:2px solid var(--line); transition:background .2s, color .2s, box-shadow .2s; }
@@ -120,6 +125,7 @@
 
 <nav class="tabs" aria-label="Sections">
   <a href="#sleep" aria-current="page">Sleep</a>
+  <a href="#history">History</a>
   <a href="#snooz">SNOOZ</a>
   <a href="#lamp">Lamp</a>
 </nav>
@@ -283,6 +289,12 @@
   <button id="dSave" disabled>Save</button>
   <div class="muted" id="dSaved"></div>
 </div>
+</main>
+
+<main id="tab-history" hidden>
+<div class="muted" id="hStatus" role="status">Loading…</div>
+<div id="hList"></div>
+<button type="button" class="plain" id="hMore" hidden>Show earlier nights</button>
 </main>
 
 <main id="tab-snooz" hidden>
@@ -767,8 +779,8 @@ function drawHours(g, sc, H) {
 }
 
 // Sleep depth through the night: the measured depth index against a textbook sleep cycle
-function drawDepth(night) {
-  const rows = night.minutes, { g, W, H } = setupCanvas($("depth"));
+function drawDepth(night, canvas = $("depth")) {
+  const rows = night.minutes, { g, W, H } = setupCanvas(canvas);
   if (!rows.length) return;
   const sc = timeScale(rows, W), a = night.analysis || {};
   const events = nightEvents(night, sc);
@@ -905,6 +917,63 @@ function placeLabels(g, events, W) {
     placed.push({ ...l, ...fit });
   }
   return placed;
+}
+
+// ---------- history ----------
+// Every night's depth chart, newest first, loaded a page at a time as the list is scrolled.
+
+const hist = { nights: new Map(), more: false, loading: false, scroll: 0 };
+
+function nightCard(n) {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text ?? ""; return e; };
+  const g = n.graph, asleep = g.onset != null;
+  const card = el("a", "card night");
+  card.href = "#sleep";
+  card.dataset.date = n.date;
+  const head = el("div", "row");
+  head.append(el("b", "", nightLabel(n.date)),
+    el("span", "", asleep ? `${hm(n.asleep_minutes)} asleep` : `${hm(Math.round((n.end - n.start) / 60))} recorded`));
+  const parts = [!asleep ? "No sleep found" : g.final_wake != null ? `${at(g.onset)} to ${at(g.final_wake)}` : `Asleep from ${at(g.onset)}`];
+  if (typeof n.rating === "number") parts.push(`Sleep rating ${n.rating}`);
+  card.append(head, el("div", "muted", parts.join(" · ")), el("canvas", ""));
+  return card;
+}
+
+function drawHistory() {
+  if (tab !== "history") return; // nothing to measure while another tab is showing
+  for (const card of $("hList").children) {
+    const n = hist.nights.get(card.dataset.date);
+    drawDepth({ minutes: n.graph.depth.map(([t, depth]) => ({ t, depth })), analysis: n.graph }, card.querySelector("canvas"));
+  }
+}
+
+function renderHistory() {
+  const sorted = [...hist.nights.values()].sort((p, q) => q.date.localeCompare(p.date));
+  $("hList").replaceChildren(...sorted.map(nightCard));
+  show("hStatus", sorted.length ? "" : "No nights recorded yet.");
+  $("hMore").hidden = !hist.more;
+  drawHistory();
+}
+
+// older = the page after the nights already listed; otherwise the newest page, to pick up tonight and new ratings
+async function loadHistory(older) {
+  if (hist.loading) return;
+  hist.loading = true;
+  const oldest = [...hist.nights.keys()].sort()[0];
+  try {
+    const r = await fetch(older && oldest ? `/api/history?before=${oldest}` : "/api/history");
+    const page = await r.json();
+    if (!r.ok) throw new Error(page.error);
+    // a newest page that doesn't reach the listed nights would leave a hole, so the list starts over
+    const joins = older || !page.more || page.nights.some(n => hist.nights.has(n.date));
+    if (!joins) hist.nights.clear();
+    for (const n of page.nights) hist.nights.set(n.date, n);
+    if (older || !joins || !oldest) hist.more = page.more;
+    renderHistory();
+  } catch {
+    show("hStatus", UNREACHABLE);
+  }
+  hist.loading = false;
 }
 
 // ---------- diary ----------
@@ -1557,7 +1626,7 @@ chips("lpAutoChips", [15, 30, 60, 120], minutes => lamp.send({ cmd: "auto_off", 
 
 // ---------- tabs ----------
 
-const TABS = ["sleep", "snooz", "lamp"];
+const TABS = ["sleep", "history", "snooz", "lamp"];
 let tab = "sleep";
 function pollTab() { // the SNOOZ is only held while its tab is on screen
   if (document.hidden) return;
@@ -1572,16 +1641,29 @@ function showTab() {
     if (a.hash === `#${tab}`) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   if (tab === "sleep") drawCharts();
+  if (tab === "history") { drawHistory(); loadHistory(false); }
   pollTab();
 }
-window.addEventListener("hashchange", () => { showTab(); window.scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { // History keeps its place in the list while another tab is open
+  if (tab === "history") hist.scroll = window.scrollY;
+  showTab();
+  window.scrollTo(0, tab === "history" ? hist.scroll : 0);
+});
+$("hList").onclick = e => { // a night opens in the Sleep tab; the link itself switches the tab
+  const card = e.target.closest(".night");
+  if (!card || ![...$("night").options].some(o => o.value === card.dataset.date)) return;
+  $("night").value = card.dataset.date;
+  showNight(card.dataset.date);
+};
+$("hMore").onclick = () => loadHistory(true);
+new IntersectionObserver(seen => { if (seen.some(s => s.isIntersecting)) loadHistory(true); }).observe($("hMore"));
 
 $("enabled").onchange = $("alarm").oninput = $("window").onchange = $("fade").onchange = updateSummary;
 $("sunrise").onchange = $("brightness").oninput = updateSummary;
 $("save").onclick = saveSettings;
 each(".lightOff", button => { button.onclick = lightOff; });
 $("night").onchange = e => showNight(e.target.value);
-window.addEventListener("resize", drawCharts);
+window.addEventListener("resize", () => { drawCharts(); drawHistory(); });
 showTab();
 loadSettings();
 loadNights();
