@@ -70,9 +70,16 @@
   .seg button { padding:8px 18px; }
   .seg button:first-child { border-radius:10px 0 0 10px; }
   .seg button:last-child { border-radius:0 10px 10px 0; border-left:0; }
+  .seg button:not(:first-child):not(:last-child) { border-radius:0; border-left:0; }
+  .seg.wide button { flex:1; padding:8px 2px; }
   .pills { display:grid; grid-template-columns:repeat(10, 1fr); gap:4px; }
   .pills button { padding:8px 0; border-radius:999px; }
   .seg button.on, .pills button.on { background:var(--accent); border-color:var(--accent); color:#1a1a1a; }
+  /* a rating that only follows another one is outlined, not filled */
+  .pills.follows button.on { background:var(--bg); color:var(--accent); }
+  .note { margin-top:6px; }
+  .check { display:flex; align-items:center; gap:10px; padding:7px 0; color:var(--text); }
+  .check input { width:20px; height:20px; margin:0; accent-color:var(--accent); }
   [hidden] { display:none !important; }
   .tabs { display:flex; gap:4px; max-width:640px; margin:0 0 16px; padding:4px; background:var(--card); border-radius:12px; position:sticky; top:0; z-index:1; box-shadow:0 4px 12px rgba(0,0,0,.35); }
   .tabs a { flex:1; text-align:center; padding:9px 0; border-radius:9px; color:var(--dim); text-decoration:none; font-weight:600; }
@@ -118,6 +125,26 @@
 </nav>
 
 <main id="tab-sleep">
+<div class="card" id="laterCard" hidden>
+  <h2>An hour on</h2>
+  <div class="summary" id="laterAsk" role="status"></div>
+  <div class="pills" id="laterPills"></div>
+</div>
+
+<div class="card" id="bedCard" hidden>
+  <h2>Going to bed</h2>
+  <div class="muted" id="bedNight"></div>
+  <div id="bedDone" hidden>
+    <p class="story" id="bedSummary"></p>
+    <button type="button" class="plain" id="bedEdit">Change answers</button>
+  </div>
+  <div id="bedForm">
+    <div id="bedFields"></div>
+    <button type="button" id="bedSave">Save</button>
+  </div>
+  <div class="muted" id="bedSaved"></div>
+</div>
+
 <div class="card">
   <h2>Alarm</h2>
   <div class="lightOn lightBox" hidden>
@@ -218,21 +245,41 @@
   </div>
 </div>
 
-<div class="card">
+<div class="card" id="diaryCard">
   <h2>Diary</h2>
   <div class="muted" id="dNight"></div>
-  <div class="row">
-    <span class="label">Melatonin</span>
-    <div class="seg" data-key="melatonin"><button type="button" data-v="true">Yes</button><button type="button" data-v="false">No</button></div>
+  <div class="muted" id="dOld" hidden></div>
+  <div class="muted" id="dBedAbove" hidden>Tonight's bedtime answers are in the Going to bed card at the top.</div>
+  <div id="dBedDone" hidden>
+    <p class="story" id="dBedSummary"></p>
+    <button type="button" class="plain inline" id="dBedEdit">Change bedtime answers</button>
   </div>
-  <div class="row">
-    <span class="label">Sober</span>
-    <div class="seg" data-key="sober"><button type="button" data-v="true">Yes</button><button type="button" data-v="false">No</button></div>
+  <div id="dBedForm" hidden>
+    <h3>Before bed</h3>
+    <div class="muted" id="dBedNote"></div>
+    <div id="dBedFields"></div>
+    <h3>The night</h3>
   </div>
   <span class="label field">Sleep rating</span>
-  <div class="pills" id="rating"></div>
+  <div class="pills" data-key="rating"></div>
+  <span class="label field">Falling asleep</span>
+  <div class="pills" data-key="fall_asleep"></div>
+  <div class="muted note" id="dFallNote"></div>
+  <span class="label field">Woke up by</span>
+  <div class="seg wide" data-key="woke_by"><button type="button" data-v='"alarm"'>Alarm</button><button type="button" data-v='"own"'>On my own</button><button type="button" data-v='"kids"'>Kids</button></div>
+  <span class="label field">Times the kids woke me in the night</span>
+  <div class="seg wide" data-key="kid_wakes"><button type="button" data-v="0">0</button><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3+</button></div>
+  <div data-if="kid_wakes">
+    <span class="label field">Tick the wake-ups the kids caused</span>
+    <div id="dWakeups"></div>
+  </div>
+  <span class="label field">Rested right now</span>
+  <div class="pills" data-key="rested"></div>
+  <span class="label field">Rested an hour later</span>
+  <div class="pills" data-key="later_rested"></div>
+  <div class="muted note" id="dLaterNote"></div>
   <label class="field" for="notes">Notes</label>
-  <textarea id="notes" maxlength="2000" placeholder="Woke at 3, took a while to fall back asleep…"></textarea>
+  <textarea id="notes" data-key="notes" maxlength="2000" placeholder="Woke at 3, took a while to fall back asleep…"></textarea>
   <button id="dSave" disabled>Save</button>
   <div class="muted" id="dSaved"></div>
 </div>
@@ -519,7 +566,7 @@ async function loadNights() {
   if (!nights.length) {
     $("status").textContent = "No nights recorded yet.";
     const date = lastNight();
-    if (diary.date !== date) fillDiary(date, (await (await fetch("/api/diary")).json()).entries[date]);
+    if (diary.date !== date) fillDiary(date, (await (await fetch(`/api/diary?date=${date}`)).json()).entries[date]);
     return;
   }
   const latest = nights[0], since = data.now - latest.last_received;
@@ -861,85 +908,370 @@ function placeLabels(g, events, W) {
 }
 
 // ---------- diary ----------
+// Three forms over one entry per night: the bedtime card, the Diary card (waking up, plus the bedtime
+// questions when they weren't answered at bedtime) and the hour-later prompt.
 
-const diary = { date: null, dirty: false, melatonin: null, sober: null, rating: null };
-const drafts = {}; // unsaved edits per night, so moving the night picker doesn't throw them away
+const LATER_SECONDS = 3600; // the second "rested" rating is asked this long after the first
+const LATER_GIVE_UP_SECONDS = 8 * 3600;
+const BED_FROM_HOUR = 17, BED_UNTIL_HOUR = 4; // when the bedtime card shows; a morning is for the Diary card
+const TIMING_TEXT = { 0: "at bedtime", 30: "30 min before bed", 60: "1 h before bed", 120: "2+ h before bed" };
+const SHOWS = { // the questions that depend on another answer
+  mel_other: v => v.mel === "other",
+  mel_taken: v => (v.mel === "other" ? v.mel_other : v.mel) > 0,
+  weed: v => v.weed === true,
+  beers: v => v.beers > 0,
+  kid_wakes: v => v.kid_wakes > 0,
+};
+const BED_WORDS = {
+  tonight: { weed: "Smoked weed today", high: "Still high", beers: "Beers today", work: "Work day tomorrow" },
+  past: { weed: "Smoked weed that day", high: "Still high at bedtime", beers: "Beers that day", work: "Work day the next morning" },
+};
+
+const yesNo = key => `<div class="seg" data-key="${key}"><button type="button" data-v="true">Yes</button><button type="button" data-v="false">No</button></div>`;
+const choices = (key, options) => `<div class="seg wide" data-key="${key}">`
+  + options.map(([v, text]) => `<button type="button" data-v='${JSON.stringify(v)}'>${text}</button>`).join("") + "</div>";
+
+function bedFieldsHtml(id, words) {
+  return `
+  <span class="label field">Melatonin</span>
+  ${choices("mel", [[0, "0"], [3, "3 mg"], [6, "6 mg"], ["other", "Other"]])}
+  <div class="row" data-if="mel_other">
+    <label for="${id}Mg">Dose in mg</label>
+    <input type="number" id="${id}Mg" data-key="mel_other" min="0" max="30" step="0.5" inputmode="decimal">
+  </div>
+  <div data-if="mel_taken">
+    <span class="label field">Melatonin taken, time before bed</span>
+    ${choices("melatonin_minutes_before", [[0, "0 min"], [30, "30 min"], [60, "1 hour"], [120, "2+ hours"]])}
+  </div>
+  <div class="row"><span class="label">${words.weed}</span>${yesNo("weed")}</div>
+  <div class="row" data-if="weed"><span class="label">${words.high}</span>${yesNo("still_high")}</div>
+  <div class="row">
+    <label for="${id}Beers">${words.beers}</label>
+    <input type="number" id="${id}Beers" data-key="beers" min="0" max="30" step="1" inputmode="numeric">
+  </div>
+  <div data-if="beers">
+    <span class="label field">Last beer, hours before bed</span>
+    ${choices("last_beer_hours", [["<1", "Under 1"], ["1-2", "1 to 2"], ["2-4", "2 to 4"], ["4+", "Over 4"]])}
+  </div>
+  <div class="row"><span class="label">Caffeine after noon</span>${yesNo("caffeine_after_noon")}</div>
+  <div class="row"><span class="label">${words.work}</span>${yesNo("work_day_next")}</div>`;
+}
+
+// The answers under `root`: buttons carry their value as JSON in data-v, inside a group with data-key.
+function makeForm(root, changed, rendered) {
+  const form = { values: {} };
+  const chosen = (key, v) => JSON.stringify(form.values[key] ?? null) === v;
+  form.render = fresh => {
+    for (const group of root.querySelectorAll(".seg[data-key], .pills[data-key]")) {
+      for (const b of group.children) {
+        const on = chosen(group.dataset.key, b.dataset.v);
+        b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+      }
+    }
+    if (fresh) for (const input of root.querySelectorAll("input[data-key], textarea[data-key]")) input.value = form.values[input.dataset.key] ?? "";
+    for (const el of root.querySelectorAll("[data-if]")) el.hidden = !SHOWS[el.dataset.if](form.values);
+    rendered?.();
+  };
+  form.fill = values => { form.values = values; form.render(true); };
+  root.addEventListener("click", e => {
+    const b = e.target.closest("button[data-v]"), group = b?.closest("[data-key]");
+    if (!group) return;
+    const key = group.dataset.key;
+    form.values[key] = chosen(key, b.dataset.v) ? null : JSON.parse(b.dataset.v); // tapping the chosen answer again clears it
+    changed(key); form.render();
+  });
+  root.addEventListener("input", e => {
+    const key = e.target.dataset.key;
+    if (!key) return;
+    const text = e.target.value;
+    form.values[key] = e.target.type !== "number" ? text : text === "" ? null : Number(text);
+    changed(key); form.render();
+  });
+  return form;
+}
 
 function lastNight() {
   const d = new Date(Date.now() - 12 * 3600000); // before noon, last night is yesterday's evening
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-const diaryValues = () => ({ melatonin: diary.melatonin, sober: diary.sober, rating: diary.rating, notes: $("notes").value });
+function bedFromEntry(bed) {
+  const mg = bed?.melatonin_mg ?? null, preset = [0, 3, 6].includes(mg);
+  return {
+    mel: mg === null ? null : preset ? mg : "other", mel_other: preset ? null : mg,
+    melatonin_minutes_before: bed?.melatonin_minutes_before ?? null,
+    weed: bed?.weed ?? null, still_high: bed?.still_high ?? null,
+    beers: bed?.beers ?? null, last_beer_hours: bed?.last_beer_hours ?? null,
+    caffeine_after_noon: bed?.caffeine_after_noon ?? null, work_day_next: bed?.work_day_next ?? null,
+  };
+}
+
+const bedToBody = v => ({
+  melatonin_mg: v.mel === "other" ? v.mel_other : v.mel, melatonin_minutes_before: v.melatonin_minutes_before,
+  weed: v.weed, still_high: v.still_high, beers: v.beers, last_beer_hours: v.last_beer_hours,
+  caffeine_after_noon: v.caffeine_after_noon, work_day_next: v.work_day_next,
+});
+
+function bedChanged(v, key) {
+  if (key === "weed" && v.weed && v.still_high === null) v.still_high = false; // owner's default
+}
+
+function bedSummary(bed) {
+  const parts = [];
+  if (bed.melatonin_mg != null) {
+    const timing = TIMING_TEXT[bed.melatonin_minutes_before];
+    parts.push(bed.melatonin_mg ? `melatonin ${bed.melatonin_mg} mg${timing ? ` ${timing}` : ""}` : "no melatonin");
+  }
+  if (bed.weed != null) parts.push(!bed.weed ? "no weed" : bed.still_high == null ? "weed" : `weed, ${bed.still_high ? "still" : "not"} high at bedtime`);
+  if (bed.beers != null) {
+    const last = bed.last_beer_hours ? `, the last ${bed.last_beer_hours.replace("<", "under ")} h before bed` : "";
+    parts.push(bed.beers ? `${bed.beers} beer${bed.beers === 1 ? "" : "s"}${last}` : "no beers");
+  }
+  if (bed.caffeine_after_noon != null) parts.push(`${bed.caffeine_after_noon ? "" : "no "}caffeine after noon`);
+  if (bed.work_day_next != null) parts.push(`${bed.work_day_next ? "work" : "free"} day next`);
+  const when = bed.logged_at ? `Logged at ${at(bed.logged_at)}` : "Logged afterwards";
+  return parts.length ? `${when}: ${parts.join("; ")}.` : `${when}, nothing answered.`;
+}
+
+// { entry } when saved, and always a message for the form's status line
+async function postDiary(body) {
+  try {
+    const r = await fetch("/api/diary", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const s = await r.json();
+    return r.ok ? { entry: s.entry, message: `Saved at ${clock(new Date())}.` } : { message: `Not saved: ${s.error}` };
+  } catch { return { message: "Not saved: can't reach the Pi." }; }
+}
+
+// one form saved a night's entry: the other two show it too
+function entryChanged(date, entry, from) {
+  if (from !== "bed" && tonight.date === date) {
+    if (tonight.dirty) tonight.entry = entry; else showBedCard(date, entry);
+  }
+  if (from !== "diary" && diary.date === date) {
+    if (diary.dirty) { // keep what's being typed, but not a stale copy of what the other form just saved
+      if (from === "later") dForm.values.later_rested = entry.later?.rested ?? null;
+      if (from === "bed") Object.assign(dForm.values, bedFromEntry(entry.bedtime));
+    }
+    fillDiary(date, entry);
+  }
+  if (date === lastNight()) showLaterPrompt(date, entry);
+}
+
+// ----- going to bed -----
+
+const tonight = { date: null, dirty: false, entry: null, editing: false };
+const bedForm = makeForm($("bedCard"), key => {
+  bedChanged(bedForm.values, key);
+  tonight.dirty = true;
+  $("bedSaved").textContent = "Not saved yet.";
+});
+
+function showBedCard(date, entry) {
+  const hour = new Date().getHours();
+  $("bedCard").hidden = !(hour >= BED_FROM_HOUR || hour < BED_UNTIL_HOUR);
+  if (tonight.dirty && tonight.date === date) return; // the minute refresh must not wipe what's being entered
+  Object.assign(tonight, { date, entry, dirty: false, editing: tonight.editing && tonight.date === date });
+  bedForm.fill(bedFromEntry(entry?.bedtime));
+  renderBedCard();
+}
+
+function renderBedCard() {
+  const bed = tonight.entry?.bedtime, done = !!bed && !tonight.editing;
+  $("bedNight").textContent = `Night of ${nightLabel(tonight.date)}`;
+  $("bedDone").hidden = !done;
+  $("bedForm").hidden = done;
+  $("bedSummary").textContent = bed ? bedSummary(bed) : "";
+}
+
+async function saveBed() {
+  const date = tonight.date, sent = JSON.stringify(bedForm.values);
+  $("bedSave").disabled = true;
+  const result = await postDiary({ date, bedtime: { ...bedToBody(bedForm.values), at_bedtime: true } });
+  $("bedSave").disabled = false;
+  if (tonight.date === date) $("bedSaved").textContent = result.entry ? "" : result.message;
+  if (!result.entry) return;
+  if (tonight.date === date && JSON.stringify(bedForm.values) === sent) {
+    Object.assign(tonight, { dirty: false, editing: false });
+    showBedCard(date, result.entry);
+  }
+  entryChanged(date, result.entry, "bed");
+}
+
+// ----- waking up -----
+
+const diary = { date: null, dirty: false, entry: null, bedOpen: false };
+const drafts = {}; // unsaved edits per night, so moving the night picker doesn't throw them away
+const dForm = makeForm($("diaryCard"), diaryChanged, renderDiary);
+
+function wakeFromEntry(entry) {
+  const wake = entry?.wake, old = wake ? null : entry; // old: an entry from before the diary had sections
+  const rating = wake?.rating ?? old?.rating ?? null;
+  return {
+    rating, fall_asleep: wake?.fall_asleep ?? rating, fall_asleep_adjusted: wake?.fall_asleep_adjusted ?? false,
+    woke_by: wake?.woke_by ?? null, kid_wakes: wake?.kid_wakes ?? null, kid_wake_times: [...(wake?.kid_wake_times ?? [])],
+    rested: wake?.rested ?? null, later_rested: entry?.later?.rested ?? null, notes: wake?.notes ?? old?.notes ?? "",
+  };
+}
 
 function fillDiary(date, entry) {
-  if (date === diary.date && diary.dirty) return; // the minute refresh must not wipe what's being typed
-  if (diary.dirty) drafts[diary.date] = diaryValues();
+  if (date === diary.date && diary.dirty) { // the minute refresh must not wipe what's being typed
+    diary.entry = entry ?? null;
+    renderDiary();
+    return;
+  }
+  if (diary.dirty) drafts[diary.date] = { values: dForm.values, bedOpen: diary.bedOpen };
   const draft = drafts[date];
   delete drafts[date];
-  const shown = draft || entry;
-  Object.assign(diary, { date, dirty: !!draft, melatonin: shown?.melatonin ?? null, sober: shown?.sober ?? null, rating: shown?.rating ?? null });
-  $("notes").value = shown?.notes ?? "";
+  Object.assign(diary, { date, dirty: !!draft, entry: entry ?? null, bedOpen: draft?.bedOpen ?? false });
   $("dNight").textContent = `Night of ${nightLabel(date)}`;
   $("dSaved").textContent = draft ? "Not saved yet." : entry?.updated ? `Saved at ${at(entry.updated)}.` : "";
   $("dSave").disabled = false;
-  renderDiary();
+  dForm.fill(draft?.values ?? { ...bedFromEntry(entry?.bedtime), ...wakeFromEntry(entry) });
 }
 
-// clears the unsaved mark (or the draft, if the picker moved on) only if nothing was edited while saving
-function markSaved(date, sent) {
-  const same = values => JSON.stringify(values) === JSON.stringify(sent);
-  if (diary.date === date) { if (same(diaryValues())) diary.dirty = false; }
-  else if (drafts[date] && same(drafts[date])) delete drafts[date];
+function diaryChanged(key) {
+  const v = dForm.values;
+  if (key === "fall_asleep") {
+    // tapping the number it was following keeps it and makes it the owner's own answer
+    if (v.fall_asleep === null && !v.fall_asleep_adjusted) { v.fall_asleep = v.rating; v.fall_asleep_adjusted = v.rating !== null; }
+    else v.fall_asleep_adjusted = v.fall_asleep !== null;
+  }
+  if (!v.fall_asleep_adjusted) v.fall_asleep = v.rating;
+  bedChanged(v, key);
+  diary.dirty = true;
+}
+
+// where the bedtime answers are for the Diary card's night: in the bedtime card "above", already "done", or asked here
+function bedInDiary() {
+  if (!$("bedCard").hidden && tonight.date === diary.date) return "above";
+  return diary.entry?.bedtime && !diary.bedOpen ? "done" : "form";
+}
+
+function laterNote(entry) {
+  const first = entry?.wake?.rested_at, later = entry?.later;
+  if (later?.rested_at) return `Answered at ${at(later.rested_at)}.`;
+  if (!first) return "For an hour after the rating above, once your morning routine is done.";
+  return `Best answered after ${at(first + LATER_SECONDS)}, an hour after the rating above.`;
 }
 
 function renderDiary() {
-  for (const seg of document.querySelectorAll(".seg[data-key]")) {
-    for (const b of seg.children) {
-      const on = String(diary[seg.dataset.key]) === b.dataset.v;
-      b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
-    }
-  }
-  for (const b of $("rating").children) {
-    const on = Number(b.textContent) === diary.rating;
-    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+  if (!diary.date) return;
+  const v = dForm.values, entry = diary.entry, bed = bedInDiary();
+  $("dBedAbove").hidden = bed !== "above";
+  $("dBedDone").hidden = bed !== "done";
+  $("dBedForm").hidden = bed !== "form";
+  if (bed === "done") $("dBedSummary").textContent = bedSummary(entry.bedtime);
+  $("dBedNote").textContent = entry?.bedtime ? "" : "Not logged at bedtime, so answer from memory.";
+  const old = [["melatonin", entry?.melatonin], ["sober", entry?.sober]].filter(([, value]) => typeof value === "boolean");
+  $("dOld").hidden = !old.length;
+  $("dOld").textContent = `Earlier entry: ${old.map(([name, value]) => `${name} ${value ? "yes" : "no"}`).join(", ")}.`;
+  document.querySelector('[data-key="fall_asleep"]').classList.toggle("follows", !v.fall_asleep_adjusted);
+  $("dFallNote").textContent = v.fall_asleep === null ? "Follows the sleep rating until you pick a number here."
+    : v.fall_asleep_adjusted ? "Set on its own. Tap it again to follow the sleep rating."
+    : "Following the sleep rating. Tap a number to set it on its own.";
+  renderWakeups();
+  $("dLaterNote").textContent = laterNote(entry);
+}
+
+// the night's full wake-ups from the watch, to tick the ones the kids caused
+function renderWakeups() {
+  const v = dForm.values, box = $("dWakeups");
+  const spans = current?.date === diary.date ? current.analysis?.wakeups ?? [] : [];
+  const inSpan = ([start, end]) => t => t >= start && t < end;
+  const rows = spans.map(span => {
+    const ticked = v.kid_wake_times.find(inSpan(span));
+    return { t: ticked ?? span[0], on: ticked !== undefined, text: `${at(span[0])}, awake ${hm(Math.round((span[1] - span[0]) / 60))}` };
+  });
+  // a ticked time the watch data no longer shows as a wake-up (the detection was retuned) stays ticked
+  for (const t of v.kid_wake_times) if (!spans.some(span => inSpan(span)(t))) rows.push({ t, on: true, text: at(t) });
+  rows.sort((a, b) => a.t - b.t);
+  box.textContent = rows.length ? "" : "The watch saw no full wake-ups this night, so there is nothing to tick.";
+  box.classList.toggle("muted", !rows.length);
+  for (const row of rows) {
+    const label = document.createElement("label"), tick = document.createElement("input");
+    label.className = "check";
+    tick.type = "checkbox"; tick.checked = row.on;
+    tick.onchange = () => {
+      const times = new Set(v.kid_wake_times);
+      if (tick.checked) times.add(row.t); else times.delete(row.t);
+      v.kid_wake_times = [...times].sort((a, b) => a - b);
+      v.kid_wakes = Math.max(v.kid_wakes ?? 0, Math.min(3, v.kid_wake_times.length));
+      diary.dirty = true;
+      dForm.render();
+    };
+    label.append(tick, row.text);
+    box.append(label);
   }
 }
 
 async function saveDiary() {
-  const date = diary.date, sent = diaryValues();
-  let message;
+  const date = diary.date, v = dForm.values, sent = JSON.stringify(v);
+  const body = {
+    date, later: { rested: v.later_rested },
+    wake: { rating: v.rating, fall_asleep: v.fall_asleep, fall_asleep_adjusted: v.fall_asleep_adjusted, woke_by: v.woke_by,
+            kid_wakes: v.kid_wakes, kid_wake_times: v.kid_wake_times, rested: v.rested, notes: v.notes },
+  };
+  if (bedInDiary() === "form") body.bedtime = bedToBody(v);
   $("dSave").disabled = true;
-  try {
-    const r = await fetch("/api/diary", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date, ...sent }),
-    });
-    const s = await r.json();
-    if (r.ok) markSaved(date, sent);
-    message = r.ok ? `Saved at ${clock(new Date())}.` : `Not saved: ${s.error}`;
-  } catch { message = "Not saved: can't reach the Pi."; }
-  if (diary.date === date) $("dSaved").textContent = message;
+  const result = await postDiary(body);
   $("dSave").disabled = false;
+  if (result.entry) {
+    // the unsaved mark (or the draft, if the picker moved on) goes only if nothing was edited while saving
+    if (diary.date === date && JSON.stringify(dForm.values) === sent) diary.dirty = false;
+    else if (drafts[date] && JSON.stringify(drafts[date].values) === sent) delete drafts[date];
+    if (diary.date === date) fillDiary(date, result.entry);
+    entryChanged(date, result.entry, "diary");
+  }
+  if (diary.date === date) $("dSaved").textContent = result.message;
 }
 
-for (let i = 1; i <= 10; i++) {
-  const b = document.createElement("button");
-  b.type = "button"; b.textContent = i;
-  b.onclick = () => { diary.rating = diary.rating === i ? null : i; diary.dirty = true; renderDiary(); };
-  $("rating").append(b);
+// ----- an hour later -----
+
+let laterNight = null; // the night the prompt is asking about
+function showLaterPrompt(date, entry) {
+  const first = entry?.wake?.rested_at, s = Date.now() / 1000;
+  const due = first != null && entry.later?.rested == null && s >= first + LATER_SECONDS && s < first + LATER_GIVE_UP_SECONDS;
+  $("laterCard").hidden = !due;
+  laterNight = due ? date : null;
+  if (due) $("laterAsk").textContent = `At ${at(first)} you rated how rested you felt. How rested do you feel now, after your morning routine?`;
 }
-for (const seg of document.querySelectorAll(".seg[data-key]")) {
-  seg.onclick = e => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    const v = b.dataset.v === "true", key = seg.dataset.key;
-    diary[key] = diary[key] === v ? null : v; // tapping the chosen answer again clears it
-    diary.dirty = true; renderDiary();
-  };
+
+async function saveLater(e) {
+  const b = e.target.closest("button"), date = laterNight;
+  if (!b || !date) return;
+  const result = await postDiary({ date, later: { rested: Number(b.dataset.v) } });
+  if (result.entry) entryChanged(date, result.entry, "later"); // which hides the prompt
+  else $("laterAsk").textContent = result.message;
 }
-$("notes").oninput = () => { diary.dirty = true; };
+
+// the bedtime card and the hour-later prompt are about the night the clock says it is, whatever the picker shows
+async function loadDaily() {
+  const date = lastNight();
+  let entry;
+  try {
+    entry = (await (await fetch(`/api/diary?date=${date}`)).json()).entries[date] ?? null;
+  } catch { return; } // the next poll tries again
+  showBedCard(date, entry);
+  showLaterPrompt(date, entry);
+  renderDiary(); // its bedtime questions give way to the bedtime card
+}
+
+$("bedFields").innerHTML = bedFieldsHtml("bed", BED_WORDS.tonight);
+$("dBedFields").innerHTML = bedFieldsHtml("dBed", BED_WORDS.past);
+for (const pills of document.querySelectorAll(".pills")) {
+  for (let i = 1; i <= 10; i++) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = i; b.dataset.v = i;
+    pills.append(b);
+  }
+}
+$("bedSave").onclick = saveBed;
+$("bedEdit").onclick = () => { tonight.editing = true; renderBedCard(); };
+$("dBedEdit").onclick = () => { diary.bedOpen = true; renderDiary(); };
 $("dSave").onclick = saveDiary;
+$("laterPills").onclick = saveLater;
 
 // ---------- SNOOZ and lamp tabs ----------
 
@@ -1256,10 +1588,11 @@ loadNights();
 loadLight();
 loadWatch();
 loadLogger();
+loadDaily();
 setInterval(loadLogger, 5000);
 setInterval(pollTab, 2000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadLogger(); pollTab(); } });  // phones pause timers in the background
-setInterval(() => { loadNights(); loadLight(); loadWatch(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadLogger(); pollTab(); loadDaily(); } });  // phones pause timers in the background
+setInterval(() => { loadNights(); loadLight(); loadWatch(); loadDaily(); }, 60000);
 </script>
 </body>
 </html>

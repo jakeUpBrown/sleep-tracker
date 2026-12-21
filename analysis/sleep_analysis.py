@@ -514,6 +514,13 @@ def _asleep_minutes(onset: int | None, end: int | None, not_asleep: list[list[in
     return (end - onset - off) // 60
 
 
+def night_wakeups(awake_spans: list[list[int]], onset: int | None, final_wake: int | None) -> list[list[int]]:
+    """The awake spans between falling asleep and the final wake: the times the night was broken."""
+    if onset is None:
+        return []
+    return [span for span in awake_spans if span[0] >= onset and span[0] != final_wake]
+
+
 def cycle_stages(start: int, end: int, index: int) -> list[list]:
     """Textbook stages of sleep cycle number `index` (from 0): light, deep, light, REM, with
     deep sleep dominating the first cycles and REM the later ones."""
@@ -615,6 +622,7 @@ def analyze(rows: list[Row], tuning: dict | None = None) -> dict:
         "asleep_minutes": _asleep_minutes(onset, sleep_end, awake_spans + _gap_spans(minutes)),
         "light_spans": light_spans,
         "awake_spans": awake_spans,
+        "wakeups": night_wakeups(awake_spans, onset, final_wake),
         "light_minutes": sum(m.light for m in minutes),
         "resting_hr": None if resting_hr is None else round(resting_hr, 1),
         "rows": len(rows),

@@ -51,6 +51,8 @@ So with the saved settings (window 30, fade 15) a trigger when the window opens 
 
 **Primary outcome: the sleepiness rating on the watch, Karolinska scale 1-9, two minutes after the "I'm awake" press.** It is the research doc's primary outcome (§6) unchanged, so baseline nights stay comparable. The best end time is then the candidate with the lowest expected rating, and the same number is both the training label and the yardstick for v2 against v1.
 
+**Changed December 2026 (owner's choice): the watch rating is dropped as too complicated to collect there.** The primary outcome is now the web diary's **Rested right now** rating, 1-10 with higher better, given on the phone on waking (`wake.rested` in `diary.json`, with `wake.rested_at`). The best end time is therefore the candidate with the *highest* expected rating. The first secondary outcome is the diary's **Rested an hour later** rating (`later.rested`), in place of one at +30 minutes. The Karolinska figures below (the 1.15 spread, the 1-2 unit sensitivity) were for the watch rating and do not carry over to a 1-10 "rested" scale, so the baseline nights matter more, not less. The caution in the second bullet does carry over: the rating has to be the first thing done on the phone, every time. No baseline night had a watch rating, so nothing already collected is lost.
+
 **What is weak about it, plainly.**
 
 - It has no validation as a single in-bed rating at waking, and no published minimal important difference (none found †).
@@ -316,12 +318,12 @@ Nothing in sections 6-8 works until these exist. The first two are the research 
 | What | Where | Why |
 |---|---|---|
 | "I'm awake" press accepted and timestamped from the light's start, cancelling the buzz | watch app, `watch_logger.py`, `_buzz()` | Today a press counts only within 60 s of the alarm; in scheduled mode the wake-up is meant to happen before it |
-| Rating 1-9 asked two minutes after the press, with asked-at and answered-at times | watch app → `wake-DATE.json` | The primary outcome |
+| **Rested right now**, 1-10, with the time it was answered (was: a 1-9 rating on the watch two minutes after the press) | web diary → `diary.json` (`wake.rested`, `wake.rested_at`) | The primary outcome |
 | Decision record: arm, k, `target_unix`, `decided_at`, probability of the arm and of k, block number, seed id, override and exclusion reason, and tonight's features at decision time (sleep onset, minutes asleep, movement and heart rate over the last hour, the Detector's labels) | `wake-DATE.json`, before any stimulus | Restart survival, every later analysis, and scoring a personal predictor later |
 | Chooser state: seed, trial start date, per-candidate counts and sums, last date ingested | `~/sleeptracker/wake-chooser.json`, outside the repo | The beliefs; updated once per morning, idempotent by date |
 | Detector response: seconds from light start to first `arousal_now()` and to the first awake run | `wake-DATE.json` | Dose-response to your own stimuli |
 | Derived per night: buzz needed, minutes awake before the alarm, minutes asleep, short-night flag | `nights.jsonl` (research doc §6) | Secondary outcomes and exclusions |
-| +30 minute rating | web diary (research doc 2.16) | First secondary outcome |
+| **Rested an hour later**, 1-10 (was: a +30 minute rating) | web diary → `diary.json` (`later.rested`, `later.rested_at`) | First secondary outcome |
 
 `wake-DATE.json` already holds the fade times, the light's start, full and off times and the buzz record (`new_wake_log()`).
 

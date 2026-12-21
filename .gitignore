@@ -11,3 +11,5 @@ data/
 *.tmp
 # Claude Code session worktrees
 .claude/worktrees/
+# Private notes for Claude: the Pi's username and hostname
+CLAUDE.local.md

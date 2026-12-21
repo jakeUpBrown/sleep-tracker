@@ -77,7 +77,7 @@ Two requirements from the same Methods. "Only pairs of non-missing time-points w
 
 **4.6 Heart-rate trend in the last hour.** (i) **Walch's HR feature** [15], as above — published and validated for this sensor pair, where the current `+8 bpm` rule has nothing behind it. (ii) **Oura's Recovery Index** [49]: hours asleep after the HR nadir and the nadir's position in the night, with Oura's reading (≥6 h after the nadir optimal, nadir in the first half better) giving it meaning before any personal data exists. (iii) **HR slope over the last 60 min**.
 
-**4.7 Diary covariates.** Keep melatonin, sober and notes. Add a **work-day/free-day boolean**, which alone unlocks social jetlag [13], and **chronotype once** in `settings.json`, since chronotype was the moderator in the one randomised smart-alarm trial [7]. Split the 1-10 rating into one at wake and one ~30 min later [1].
+**4.7 Diary covariates.** Keep melatonin, sober and notes. Add a **work-day/free-day boolean**, which alone unlocks social jetlag [13], and **chronotype once** in `settings.json`, since chronotype was the moderator in the one randomised smart-alarm trial [7]. Split the 1-10 rating into one at wake and one ~30 min later [1]. *Done differently in December 2026 (owner's choices): the diary now records the melatonin dose and timing, weed and whether still high, beers and the time since the last one, caffeine after noon and whether the next day is a work day (the free-day boolean), all asked at bedtime; "sober" is gone. The second rating is asked an hour after waking, not 30 minutes.*
 
 **4.8 Outcome measures, and which are actually free.** From `wake-DATE.json`: **button latency** (`buzz.awake - alarm_unix`) and **resends**. From the CSV: **time to upright and moving** (first minute after the press with `mov` above `active_threshold()` sustained two minutes, plus the gravity-vector change from the sleeping posture) and **movement in the 10 min after the alarm**. None is a validated inertia proxy — no study was found testing button-press latency — so the first two weeks must establish whether they vary night to night at all.
 
@@ -168,7 +168,7 @@ One caution on the whole plan: the trial closest to this system found no overall
 - **2.13b** Log the watch's wear state per night, since HRM data stops entirely when `hrmWearDetect` says off-wrist and gaps otherwise look like bad pulses; drop the `HRM-env` light idea or keep it only as a strap-contact check
 - **2.14** Measure the HRM's real battery cost from the `battery` column (one night on, one off) and decide duty-cycling
 - **2.15** Write `analysis/nightly.py`: one JSONL row per night joining the CSV, wake log and diary
-- **2.16** Add a sleepiness rating at +30 min to the web diary, plus a free-day/work-day boolean
+- **2.16** Add a sleepiness rating at +30 min to the web diary, plus a free-day/work-day boolean. *Done December 2026 as a "rested" rating an hour after waking, with the work-day question in the bedtime form.*
 - **2.17** Compute the Sleep Regularity Index and SD of sleep onset and show both on the Sleep card. Acceptance: 1-minute epochs, same-epoch-next-day pairs, non-missing pairs only, and the reported value computed over the longest whole number of weeks with no missing data (a multiple of 7 days)
 - **2.18** Derive the free wake outcomes from the wake log and CSV: `latency_s`, `resends`, time to upright and moving, movement in the 10 min after the alarm. "Woke before the buzz" in CSV-inferred form only until 2.30
 - **2.19** Add sleep debt against a 14-night personal baseline and shrink `window_minutes` on short nights
@@ -183,7 +183,7 @@ One caution on the whole plan: the trial closest to this system found no overall
 - **2.28** Estimate respiratory rate on the Pi from the gravity-vector angles during still minutes (needs 2.11)
 - **2.29** Validation step, later: prototype inter-beat intervals from `HRM-raw` at a 20 ms poll interval and check them against a BLE chest strap — only if 2.12's `h.history` proves too coarse or too gappy
 - **2.30** Record watch button presses during the smart window, not just at the alarm: a boot-logger button handler writing a timestamped CSV line, or widen `AWAKE_SLACK_SECONDS` to `window_minutes` and have the watch report an earlier press. Prerequisite for "woke before the buzz" as a real measurement
-- **2.31** Add a KSS 1-9 screen to `watch/src/pilog.alarm.js`, shown after the button press, writing the value to storage and forwarding it over the existing `watch_logger.py` channel so it lands in `wake-DATE.json`. Acceptance: run `python3 watch/build_installer.py` and commit both the source and the installer. Ships before night 1
+- **2.31** *Dropped December 2026 (owner's choice: too complicated to collect on the watch). The web diary's "Rested right now" rating is the primary outcome instead; see the v2 design doc.* Add a KSS 1-9 screen to `watch/src/pilog.alarm.js`, shown after the button press, writing the value to storage and forwarding it over the existing `watch_logger.py` channel so it lands in `wake-DATE.json`. Acceptance: run `python3 watch/build_installer.py` and commit both the source and the installer. Ships before night 1
 - **2.32** Log the watch's buzz pattern (`BUZZ_EVERY`) per night so the continuous-vs-30 s arm is analysable
 
 ## 8. Sources

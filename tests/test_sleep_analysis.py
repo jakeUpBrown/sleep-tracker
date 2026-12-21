@@ -254,8 +254,21 @@ class AnalyzeTests(unittest.TestCase):
         self.assertTrue(by_t[start + 90 * 60]["active"])
         self.assertFalse(by_t[start + 91 * 60]["active"])
         self.assertEqual(result["awake_spans"][1:], [[start + 240 * 60, start + 257 * 60]])
+        self.assertEqual(result["wakeups"], [[start + 240 * 60, start + 257 * 60]])  # not the settling down
         self.assertEqual(result["asleep_minutes"], 8 * 60 - 14 - 17)  # minus settling down and the awakening
         self.assertTrue(by_t[start + 330 * 60]["light"])
+
+    def test_wakeups_leave_out_settling_down_and_the_final_wake(self):
+        rows, events = night()
+        result = analyze(rows)
+        self.assertIsNotNone(result["final_wake"])
+        self.assertTrue(result["wakeups"])
+        for start, end in result["wakeups"]:
+            self.assertGreaterEqual(start, result["onset"])
+            self.assertLess(end, result["final_wake"])
+        self.assertEqual(result["wakeups"], [span for span in result["awake_spans"]
+                                             if result["onset"] <= span[0] < result["final_wake"]])
+        self.assertEqual(analyze([])["wakeups"], [])
 
     def test_no_rows(self):
         result = analyze([])

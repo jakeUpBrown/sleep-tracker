@@ -175,6 +175,134 @@ class LoggerStateTest(TempHome):
         self.assertFalse(sleepweb.logger_state(self.NOW)["running"])
 
 
+class DiaryTest(TempHome):
+    NIGHT = "2026-10-22"
+    BEDTIME = int(datetime(2026, 10, 22, 22, 40).timestamp())
+    BED = {"melatonin_mg": 3, "melatonin_minutes_before": 30, "weed": True, "still_high": False, "beers": 2,
+           "last_beer_hours": "1-2", "caffeine_after_noon": False, "work_day_next": True}
+    WAKE = {"rating": 7, "fall_asleep": 7, "fall_asleep_adjusted": False, "woke_by": "kids", "kid_wakes": 2,
+            "kid_wake_times": [1792000000, 1791990000], "rested": 5, "notes": " Up at 3. "}
+
+    def save(self, now=MORNING, **sections):
+        return sleepweb.save_diary({"date": self.NIGHT, **sections}, now)[1]
+
+    def stored_entry(self) -> dict:
+        return json.loads(sleepweb.DIARY.read_text())[self.NIGHT]
+
+    def test_bedtime_form_is_stamped_as_bedtime(self):
+        entry = self.save(self.BEDTIME, bedtime={**self.BED, "at_bedtime": True})
+        self.assertEqual(entry, {"bedtime": {**self.BED, "logged_at": self.BEDTIME}, "updated": self.BEDTIME})
+        self.assertEqual(self.stored_entry(), entry)
+
+    def test_morning_answers_keep_the_bedtime_stamp_or_have_none(self):
+        self.assertIsNone(self.save(bedtime=self.BED)["bedtime"]["logged_at"])
+        self.save(self.BEDTIME, bedtime={**self.BED, "at_bedtime": True})
+        entry = self.save(bedtime={**self.BED, "beers": 3})
+        self.assertEqual((entry["bedtime"]["beers"], entry["bedtime"]["logged_at"]), (3, self.BEDTIME))
+
+    def test_bedtime_with_nothing_answered_is_not_logged(self):
+        entry = self.save(bedtime={}, wake={"rating": 6})
+        self.assertNotIn("bedtime", entry)
+        self.assertEqual(entry["wake"]["rating"], 6)
+        self.assertIn("bedtime", self.save(self.BEDTIME, bedtime={"at_bedtime": True}))
+
+    def test_follow_up_answers_go_with_their_question(self):
+        bed = self.save(bedtime={**self.BED, "melatonin_mg": 0, "weed": False, "beers": 0})["bedtime"]
+        self.assertEqual((bed["melatonin_minutes_before"], bed["still_high"], bed["last_beer_hours"]), (None, None, None))
+        wake = self.save(wake={**self.WAKE, "kid_wakes": 0})["wake"]
+        self.assertEqual(wake["kid_wake_times"], [])
+
+    def test_other_melatonin_doses(self):
+        for sent, kept in ((1.5, 1.5), (10.0, 10), (0.333, 0.33)):
+            bed = self.save(bedtime={"melatonin_mg": sent})["bedtime"]
+            self.assertEqual(bed["melatonin_mg"], kept)
+            self.assertIs(type(bed["melatonin_mg"]), type(kept))
+
+    def test_wake_section(self):
+        wake = self.save(wake=self.WAKE)["wake"]
+        self.assertEqual(wake, {**self.WAKE, "kid_wake_times": [1791990000, 1792000000], "rested_at": int(MORNING),
+                                "notes": "Up at 3."})
+
+    def test_fall_asleep_follows_the_sleep_rating_until_adjusted(self):
+        wake = self.save(wake={"rating": 8, "fall_asleep": 3, "fall_asleep_adjusted": False})["wake"]
+        self.assertEqual((wake["fall_asleep"], wake["fall_asleep_adjusted"]), (8, False))
+        wake = self.save(wake={"rating": 8, "fall_asleep": 3, "fall_asleep_adjusted": True})["wake"]
+        self.assertEqual((wake["fall_asleep"], wake["fall_asleep_adjusted"]), (3, True))
+        wake = self.save(wake={"rating": 8, "fall_asleep": 8, "fall_asleep_adjusted": True})["wake"]
+        self.assertEqual((wake["fall_asleep"], wake["fall_asleep_adjusted"]), (8, True))
+
+    def test_rating_times_move_only_when_the_rating_changes(self):
+        self.save(wake={"rested": 5}, later={"rested": 6})
+        entry = self.save(MORNING + 600, wake={"rested": 5, "notes": "more"}, later={"rested": 6})
+        self.assertEqual((entry["wake"]["rested_at"], entry["later"]["rested_at"]), (int(MORNING), int(MORNING)))
+        entry = self.save(MORNING + 900, wake={"rested": 4}, later={"rested": 7})
+        self.assertEqual(entry["wake"]["rested_at"], int(MORNING) + 900)
+        self.assertEqual(entry["later"], {"rested": 7, "rested_at": int(MORNING) + 900})
+
+    def test_sections_are_saved_one_at_a_time(self):
+        self.save(self.BEDTIME, bedtime={**self.BED, "at_bedtime": True})
+        self.save(wake=self.WAKE)
+        entry = self.save(MORNING + 3600, later={"rested": 8})
+        self.assertEqual(sorted(entry), ["bedtime", "later", "updated", "wake"])
+        self.assertEqual(entry["bedtime"]["logged_at"], self.BEDTIME)
+        self.assertEqual(entry["wake"]["rating"], 7)
+        self.assertNotIn("later", self.save(later={"rested": None}))
+        self.assertNotIn("wake", self.save(wake={}))
+
+    def test_entries_from_before_the_sections_stay_readable(self):
+        old = {"melatonin": True, "sober": False, "rating": 6, "notes": "fine", "updated": 5}
+        sleepweb.DATA_DIR.mkdir(parents=True)
+        sleepweb.DIARY.write_text(json.dumps({self.NIGHT: old, "2026-10-21": old}))
+        self.assertEqual(sleepweb.diary_rating(old), 6)
+        entry = self.save(later={"rested": 4})
+        self.assertEqual({key: entry.get(key) for key in ("melatonin", "sober", "rating", "notes")},
+                         {"melatonin": True, "sober": False, "rating": 6, "notes": "fine"})
+        entry = self.save(wake={"rating": 7, "notes": "fine"})
+        self.assertEqual((entry["melatonin"], entry["sober"]), (True, False))
+        self.assertFalse({"rating", "notes"} & set(entry))
+        self.assertEqual(sleepweb.diary_rating(entry), 7)
+        entry = self.save(bedtime={"melatonin_mg": 3})
+        self.assertFalse({"melatonin", "sober"} & set(entry))
+        self.assertEqual(sleepweb.load_diary()["2026-10-21"], old)
+
+    def test_bad_values_raise_and_save_nothing(self):
+        self.save(wake={"rating": 5})
+        bad = [{}, {"wake": None}, {"wake": [1]}, {"bedtime": "x"}]
+        bad += [{"wake": {key: value}} for key in ("rating", "fall_asleep", "rested") for value in (0, 11, 5.5, True, "x")]
+        bad += [{"wake": wake} for wake in ({"woke_by": "dog"}, {"woke_by": True}, {"kid_wakes": 4}, {"kid_wakes": -1},
+                                           {"kid_wake_times": [1.5]}, {"kid_wake_times": "3"}, {"kid_wake_times": [True]},
+                                           {"kid_wake_times": list(range(31))}, {"notes": 5}, {"notes": "x" * 2001},
+                                           {"fall_asleep_adjusted": "yes"})]
+        bad += [{"bedtime": bed} for bed in ({"melatonin_mg": -1}, {"melatonin_mg": 31}, {"melatonin_mg": True},
+                                            {"melatonin_mg": "3"}, {"melatonin_mg": float("nan")},
+                                            {"melatonin_mg": 3, "melatonin_minutes_before": 45},
+                                            {"melatonin_minutes_before": False}, {"weed": "yes"}, {"still_high": 1},
+                                            {"beers": 31}, {"beers": 1.5}, {"last_beer_hours": "3"}, {"last_beer_hours": 1},
+                                            {"caffeine_after_noon": 0}, {"work_day_next": "no"}, {"at_bedtime": 1})]
+        bad += [{"later": {"rested": value}} for value in (0, 11, True)]
+        for body in bad:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                self.save(**body)
+        for date in ("2026-13-01", "20261022", None, 5):
+            with self.subTest(date=date), self.assertRaises(ValueError):
+                sleepweb.save_diary({"date": date, "wake": {"rating": 5}}, MORNING)
+        self.assertEqual(list(sleepweb.load_diary()), [self.NIGHT])
+        self.assertEqual(self.stored_entry()["wake"]["rating"], 5)
+
+    def test_unreadable_diary_is_not_overwritten(self):
+        sleepweb.DATA_DIR.mkdir(parents=True)
+        sleepweb.DIARY.write_text("{broken")
+        with self.assertRaisesRegex(ValueError, "can't be read"):
+            self.save(wake={"rating": 5})
+        self.assertEqual(sleepweb.DIARY.read_text(), "{broken")
+
+    def test_entries_for_one_night(self):
+        self.save(wake={"rating": 5})
+        self.assertEqual(list(sleepweb.diary_entries(self.NIGHT)), [self.NIGHT])
+        self.assertEqual(sleepweb.diary_entries("2026-10-01"), {})
+        self.assertEqual(list(sleepweb.diary_entries(None)), [self.NIGHT])
+
+
 class LightTest(TempHome):
     def write_light(self, date: str = "2026-10-22", **light):
         block = {"start": int(MORNING) - 900, "full": int(MORNING) + 900, "off_at": int(MORNING) + 4500,

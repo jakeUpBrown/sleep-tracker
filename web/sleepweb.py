@@ -150,10 +150,39 @@ def read_json(path: Path):
 
 
 # ---------- diary ----------
+# One entry per night, in up to three sections: "bedtime" (what was taken before bed), "wake" (the
+# ratings on waking) and "later" (the rating an hour on). Entries from before the sections existed are
+# flat: melatonin and sober as yes/no, rating, notes.
+
+DIARY_SECTIONS = ("bedtime", "wake", "later")
+MELATONIN_MAX_MG = 30
+MELATONIN_TIMINGS = (0, 30, 60, 120)  # minutes before bed; 120 means two hours or more
+BEERS_MAX = 30
+LAST_BEER_CHOICES = ("<1", "1-2", "2-4", "4+")  # hours before bed
+WOKE_BY = ("alarm", "own", "kids")
+KID_WAKES_MAX = 3  # means three or more
+KID_WAKE_TIMES_MAX = 30
+BEDTIME_ANSWERS = ("melatonin_mg", "melatonin_minutes_before", "weed", "still_high", "beers", "last_beer_hours",
+                   "caffeine_after_noon", "work_day_next")
+
 
 def load_diary() -> dict:
     entries = read_json(DIARY)
     return entries if isinstance(entries, dict) else {}
+
+
+def diary_entries(date: str | None) -> dict:
+    entries = load_diary()
+    if date is None:
+        return entries
+    return {date: entries[date]} if date in entries else {}
+
+
+def diary_rating(entry) -> int | None:
+    if not isinstance(entry, dict):
+        return None
+    wake = entry.get("wake")
+    return wake.get("rating") if isinstance(wake, dict) else entry.get("rating")
 
 
 def _yes_no(body: dict, key: str):
@@ -163,7 +192,120 @@ def _yes_no(body: dict, key: str):
     return value
 
 
-def _diary_entry(body: dict) -> tuple[str, dict]:
+def _optional_whole(body: dict, key: str, low: int, high: int) -> int | None:
+    if body.get(key) is None:
+        return None
+    return whole_number(body[key], low, high, f"{key} must be a whole number from {low} to {high}, or null")
+
+
+def _choice(body: dict, key: str, choices: tuple):
+    value = body.get(key)
+    # True == 1 and False == 0, so a bool would pass for a number in the choices
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, str)) or value not in choices):
+        raise ValueError(f"{key} must be one of {', '.join(str(c) for c in choices)}, or null")
+    return value
+
+
+def _melatonin_mg(body: dict):
+    value = body.get("melatonin_mg")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MELATONIN_MAX_MG:
+        raise ValueError(f"melatonin_mg must be a number from 0 to {MELATONIN_MAX_MG}, or null")
+    value = round(value, 2)
+    return int(value) if value == int(value) else value
+
+
+def _notes(body: dict) -> str:
+    notes = body.get("notes")
+    if notes is None:
+        return ""
+    if not isinstance(notes, str):
+        raise ValueError("notes must be text")
+    notes = notes.strip()
+    if len(notes) > NOTES_MAX_CHARS:
+        raise ValueError(f"notes can be at most {NOTES_MAX_CHARS} characters")
+    return notes
+
+
+def _kid_wake_times(body: dict) -> list[int]:
+    times = body.get("kid_wake_times")
+    if times is None:
+        return []
+    if (not isinstance(times, list) or len(times) > KID_WAKE_TIMES_MAX
+            or any(isinstance(t, bool) or not isinstance(t, int) or t < 0 for t in times)):
+        raise ValueError(f"kid_wake_times must be a list of at most {KID_WAKE_TIMES_MAX} times")
+    return sorted(set(times))
+
+
+def _answered_at(value, old: dict, key: str, now: int) -> int | None:
+    """When a rating was given: kept while the rating stays the same, so re-saving the form doesn't move it."""
+    if value is None:
+        return None
+    kept = _int_or_none(old.get(f"{key}_at"))
+    return kept if kept is not None and old.get(key) == value else now
+
+
+def _bedtime_section(body: dict, old: dict, now: int) -> dict | None:
+    mg = _melatonin_mg(body)
+    timing = _choice(body, "melatonin_minutes_before", MELATONIN_TIMINGS)
+    weed = _yes_no(body, "weed")
+    still_high = _yes_no(body, "still_high")
+    beers = _optional_whole(body, "beers", 0, BEERS_MAX)
+    last_beer = _choice(body, "last_beer_hours", LAST_BEER_CHOICES)
+    section = {
+        "melatonin_mg": mg,
+        "melatonin_minutes_before": timing if mg else None,
+        "weed": weed,
+        "still_high": still_high if weed else None,
+        "beers": beers,
+        "last_beer_hours": last_beer if beers else None,
+        "caffeine_after_noon": _yes_no(body, "caffeine_after_noon"),
+        "work_day_next": _yes_no(body, "work_day_next"),
+        # when the bedtime form was saved, so roughly bedtime; null when the answers came the next morning
+        "logged_at": now if _yes_no(body, "at_bedtime") else _int_or_none(old.get("logged_at")),
+    }
+    if section["logged_at"] is None and all(section[key] is None for key in BEDTIME_ANSWERS):
+        return None  # nothing answered: the morning form goes on asking
+    return section
+
+
+def _wake_section(body: dict, old: dict, now: int) -> dict | None:
+    rating = _optional_whole(body, "rating", 1, 10)
+    fall_asleep = _optional_whole(body, "fall_asleep", 1, 10)
+    adjusted = _yes_no(body, "fall_asleep_adjusted") is True and fall_asleep is not None
+    kid_wakes = _optional_whole(body, "kid_wakes", 0, KID_WAKES_MAX)
+    kid_wake_times = _kid_wake_times(body)
+    rested = _optional_whole(body, "rested", 1, 10)
+    section = {
+        "rating": rating,
+        # the page fills this in from the sleep rating; "adjusted" says the owner then set it himself
+        "fall_asleep": fall_asleep if adjusted else rating,
+        "fall_asleep_adjusted": adjusted,
+        "woke_by": _choice(body, "woke_by", WOKE_BY),
+        "kid_wakes": kid_wakes,
+        "kid_wake_times": kid_wake_times if kid_wakes else [],
+        "rested": rested,
+        "rested_at": _answered_at(rested, old, "rested", now),
+        "notes": _notes(body),
+    }
+    answered = any(section[key] is not None for key in ("rating", "woke_by", "kid_wakes", "rested"))
+    return section if answered or section["notes"] else None
+
+
+def _later_section(body: dict, old: dict, now: int) -> dict | None:
+    rested = _optional_whole(body, "rested", 1, 10)
+    if rested is None:
+        return None
+    return {"rested": rested, "rested_at": _answered_at(rested, old, "rested", now)}
+
+
+_SECTION_BUILDERS = {"bedtime": _bedtime_section, "wake": _wake_section, "later": _later_section}
+# what a section replaces in an entry from before the sections existed
+_LEGACY_KEYS = {"bedtime": ("melatonin", "sober"), "wake": ("rating", "notes"), "later": ()}
+
+
+def _diary_date(body: dict) -> str:
     date = body.get("date")
     if not isinstance(date, str) or not DATE_RE.fullmatch(date):
         raise ValueError("date must look like 2026-10-13")
@@ -171,33 +313,34 @@ def _diary_entry(body: dict) -> tuple[str, dict]:
         datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
         raise ValueError(f"{date} is not a real date") from None
-    rating = body.get("rating")
-    if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 10):
-        raise ValueError("rating must be a whole number from 1 to 10, or null")
-    notes = body.get("notes")
-    if notes is None:
-        notes = ""
-    elif not isinstance(notes, str):
-        raise ValueError("notes must be text")
-    notes = notes.strip()
-    if len(notes) > NOTES_MAX_CHARS:
-        raise ValueError(f"notes can be at most {NOTES_MAX_CHARS} characters")
-    entry = {
-        "melatonin": _yes_no(body, "melatonin"),
-        "sober": _yes_no(body, "sober"),
-        "rating": rating,
-        "notes": notes,
-        "updated": int(time.time()),
-    }
-    return date, entry
+    return date
 
 
-def save_diary(body: dict) -> tuple[str, dict]:
-    date, entry = _diary_entry(body)
+def save_diary(body: dict, now: float | None = None) -> tuple[str, dict]:
+    """Save the sections the request carries; the night's other sections are left as they are."""
+    date = _diary_date(body)
+    now = int(time.time() if now is None else now)
+    given = [name for name in DIARY_SECTIONS if name in body]
+    if not given:
+        raise ValueError("nothing to save: send bedtime, wake or later")
+    for name in given:
+        if not isinstance(body[name], dict):
+            raise ValueError(f"{name} must be an object")
     with _diary_lock:
         entries = read_json(DIARY) if DIARY.exists() else {}
         if not isinstance(entries, dict):
             raise ValueError(f"{DIARY} can't be read, and saving would lose the other entries. Fix or move it first.")
+        entry = dict(entries[date]) if isinstance(entries.get(date), dict) else {}
+        for name in given:
+            old = entry.get(name) if isinstance(entry.get(name), dict) else {}
+            section = _SECTION_BUILDERS[name](body[name], old, now)
+            if section is None:
+                entry.pop(name, None)
+                continue
+            entry[name] = section
+            for key in _LEGACY_KEYS[name]:
+                entry.pop(key, None)
+        entry["updated"] = now
         entries[date] = entry
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         write_atomic(DIARY, dict(sorted(entries.items())))
@@ -449,8 +592,7 @@ def list_nights() -> list:
         summary = night_summary(path, match.group(1), tuning)
         if summary is None:
             continue
-        entry = diary.get(summary["date"])
-        nights.append({**summary, "rating": entry.get("rating") if isinstance(entry, dict) else None})
+        nights.append({**summary, "rating": diary_rating(diary.get(summary["date"]))})
     return nights
 
 
@@ -513,7 +655,8 @@ def post_settings(body: dict) -> tuple[dict, str]:
 
 def post_diary(body: dict) -> tuple[dict, str]:
     date, entry = save_diary(body)
-    return {"date": date, "entry": entry}, f"diary saved for {date}"
+    saved = ", ".join(name for name in DIARY_SECTIONS if name in body)
+    return {"date": date, "entry": entry}, f"diary saved for {date} ({saved})"
 
 
 def post_light_off(_body: dict) -> tuple[dict, str]:
@@ -574,7 +717,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/night":
                 self.send(200, night_detail(parse_qs(url.query).get("date", [""])[0]))
             elif url.path == "/api/diary":
-                self.send(200, {"entries": load_diary()})
+                self.send(200, {"entries": diary_entries(parse_qs(url.query).get("date", [None])[0])})
             elif url.path == "/manifest.webmanifest":
                 self.send(200, MANIFEST, "application/manifest+json")
             elif url.path == "/icon.svg":
