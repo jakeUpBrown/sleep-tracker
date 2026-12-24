@@ -16,10 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis.make_test_night import generate  # noqa: E402
 from analysis.sleep_analysis import DEFAULT_TUNING, simulate_wake  # noqa: E402
 from wake.wake import (  # noqa: E402
-    FADING, IDLE, WINDOW, NightFeed, Paths, SnoozFader, SunriseLight, WakeController, WatchCommander,
-    WatchStatus, clean_settings, clock12, next_alarm_unix, night_date, plan_alarm, show_status,
+    BUZZ_HEAD_START_SECONDS, BUZZ_RAMP_SECONDS, BUZZING, FADING, IDLE, WINDOW, NightFeed, Paths, SnoozFader,
+    SunriseLight, WakeController, WatchCommander, WatchStatus, clean_settings, clock12, next_alarm_unix, night_date,
+    plan_alarm, show_status,
 )
 
+RAMP = BUZZ_RAMP_SECONDS + BUZZ_HEAD_START_SECONDS  # the alarm screen is asked for this long before the alarm
 DATE = "2026-10-12"
 WINDOW_MINUTES = 20
 FADE_MINUTES = 8
@@ -46,6 +48,11 @@ def quiet_alarm() -> int:
             window_start = start + 180 + (-(start + 180)) % 60
             return window_start + WINDOW_MINUTES * 60
     raise AssertionError("test night has no quiet deep sleep")
+
+
+def alarm_sends(first: int, last: int) -> list:
+    """The "alarm" commands from `first` to `last`: one every two minutes while the button isn't pressed."""
+    return [("alarm", t) for t in range(first, last + 1, 120)]
 
 
 def hhmm(unix: int) -> str:
@@ -160,9 +167,11 @@ class FakeWatch:
         self.connected = connected
         self.awake = None
         self.sent = []  # (cmd, time)
+        self.details = []  # what came with each command
 
-    def send(self, cmd):
+    def send(self, cmd, **details):
         self.sent.append((cmd, self.clock()))
+        self.details.append(details)
 
     def status(self):
         return WatchStatus(self.connected, None, self.awake)
@@ -286,7 +295,7 @@ class AlarmRunTests(unittest.TestCase):
                 self.assertEqual(n.snooz.fades, [(self.latest_start, FADE_MINUTES * 60)])
                 warnings = [line for line in n.lines if "not connected" in line]
                 if connected:
-                    self.assertEqual(n.watch.sent[0], ("alarm", self.alarm))
+                    self.assertEqual(n.watch.sent[0], ("alarm", self.alarm - RAMP))
                     self.assertEqual(warnings, [])
                 else:
                     self.assertEqual(n.watch.sent, [])
@@ -300,14 +309,14 @@ class AlarmRunTests(unittest.TestCase):
         n = Night(self, [], self.alarm, self.alarm - 60)
         n.run_until(self.alarm)
         self.assertEqual(n.snooz.fades, [(self.alarm - 60, 60)])  # a late start still ends the fade by the alarm
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - 60)])
         n.run_until(self.alarm + 130)
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm), ("alarm", self.alarm + 120)])
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - 60), ("alarm", self.alarm + 60)])
         n.watch.awake = self.alarm + 135
         n.run_until(self.alarm + 400)
         self.assertEqual(len(n.watch.sent), 2)
         log = n.wake_log()
-        self.assertEqual(log["buzz"], {"first_sent": self.alarm, "resends": 1, "awake": self.alarm + 135,
+        self.assertEqual(log["buzz"], {"first_sent": self.alarm - 60, "resends": 1, "awake": self.alarm + 135,
                                        "stopped": "button", "watch_connected": True})
         self.assertEqual(log["finished"], self.alarm + 140)
 
@@ -318,10 +327,10 @@ class AlarmRunTests(unittest.TestCase):
         self.assertEqual(n.snooz.fades, [(self.alarm - 10, 30)])  # never shorter than 30 s
         # the stop is a backstop for the watch's own 10-minute timer
         self.assertEqual([(cmd, t - self.alarm) for cmd, t in n.watch.sent],
-                         [("alarm", 0), ("alarm", 120), ("alarm", 240), ("alarm", 360), ("alarm", 480),
-                          ("stop", 600)])
+                         [("alarm", -10), ("alarm", 110), ("alarm", 230), ("alarm", 350), ("alarm", 470),
+                          ("alarm", 590), ("stop", 600)])
         log = n.wake_log()
-        self.assertEqual((log["buzz"]["resends"], log["buzz"]["stopped"]), (4, "timeout"))
+        self.assertEqual((log["buzz"]["resends"], log["buzz"]["stopped"]), (5, "timeout"))
         self.assertEqual(log["finished"], self.alarm + 600)
 
     def test_no_stop_at_the_timeout_when_the_watch_dropped_out(self):
@@ -329,8 +338,86 @@ class AlarmRunTests(unittest.TestCase):
         n.run_until(self.alarm + 130)
         n.watch.connected = False
         n.run_until(self.alarm + 900)
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm), ("alarm", self.alarm + 120)])
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - 10), ("alarm", self.alarm + 110)])
         self.assertEqual(n.wake_log()["buzz"]["stopped"], "timeout")
+
+    def test_the_watch_gets_the_alarm_time_five_minutes_early(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - RAMP - 10)
+        self.assertEqual((n.watch.sent, n.controller.alarm.state), ([], FADING))
+        n.step()
+        self.assertEqual((n.watch.sent, n.watch.details), ([("alarm", self.alarm - RAMP)], [{"at": self.alarm}]))
+        self.assertEqual(n.controller.alarm.state, BUZZING)
+        self.assertEqual(n.wake_log()["buzz"]["first_sent"], self.alarm - RAMP)
+
+    def test_a_button_press_during_the_ramp_ends_the_alarm(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 200)
+        n.watch.awake = self.alarm - 195
+        n.run_until(self.alarm + 700)
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm - 200))
+        log = n.wake_log()
+        self.assertEqual((log["buzz"]["awake"], log["buzz"]["stopped"], log["finished"]),
+                         (self.alarm - 195, "button", self.alarm - 190))
+        self.assertEqual(n.snooz.fades, [(self.latest_start, FADE_MINUTES * 60)])  # the fade runs on
+
+    def test_a_press_before_the_alarm_screen_went_up_does_not_count(self):
+        n = Night(self, [], self.alarm, self.alarm - 120)
+        n.watch.awake = self.alarm - 200  # e.g. the press that ended an earlier alarm this morning
+        n.run_until(self.alarm + 30)
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - 120, self.alarm + 30))
+        self.assertIsNone(n.wake_log()["buzz"]["stopped"])
+
+    def test_a_fade_shorter_than_the_ramp_starts_the_ramp_with_the_fade(self):
+        n = Night(self, [], self.alarm, self.window_start - 300, window_minutes=0, fade_minutes=2)
+        n.run_until(self.alarm - 10)
+        self.assertEqual(n.snooz.fades, [(self.alarm - 120, 120)])
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - 120)])
+
+    def test_alarm_moved_during_the_ramp_takes_the_ramp_with_it(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 240)
+        later = self.alarm + 600
+        n.write_settings(alarm_time=hhmm(later))
+        n.step()
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - RAMP), ("stop", self.alarm - 230)])
+        self.assertEqual(n.controller.alarm.state, FADING)
+        self.assertEqual((n.wake_log()["alarm_unix"], n.wake_log()["buzz"]["first_sent"]), (later, None))
+        n.run_until(later)
+        self.assertEqual(n.watch.sent[2:], alarm_sends(later - RAMP, later))
+        self.assertEqual(n.watch.details[2], {"at": later})
+        self.assertEqual(len(n.snooz.fades), 1)
+
+    def test_alarm_moved_at_the_alarm_time_is_too_late(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm + 20)
+        n.write_settings(alarm_time=hhmm(self.alarm + 600))
+        n.run_until(self.alarm + 130)
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm + 130))
+        self.assertEqual(n.controller.alarm.plan.alarm_unix, self.alarm)
+
+    def test_switching_off_and_back_on_during_the_ramp_starts_it_again(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 240)
+        n.write_settings(enabled=False)
+        n.step()
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - RAMP), ("stop", self.alarm - 230)])
+        self.assertEqual(n.wake_log()["reason"], "disabled")
+        n.step()
+        n.write_settings(enabled=True)
+        n.run_until(self.alarm)
+        self.assertEqual(n.watch.sent[2:], alarm_sends(self.alarm - 210, self.alarm))
+        log = n.wake_log()
+        self.assertEqual((log["reason"], log["finished"], log["buzz"]["first_sent"]),
+                         ("fallback (no watch data)", None, self.alarm - 210))
+        self.assertEqual(len(n.snooz.fades), 1)
+
+    def test_switched_off_during_the_ramp_and_left_off_never_buzzes(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 240)
+        n.write_settings(enabled=False)
+        n.run_until(self.alarm + 900)
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - RAMP), ("stop", self.alarm - 230)])
 
     def test_switching_off_in_the_window_cancels(self):
         n = Night(self, night(self.planted)[0], self.alarm, self.window_start - 300)
@@ -367,7 +454,7 @@ class AlarmRunTests(unittest.TestCase):
                 self.assertEqual((log["reason"], log["trigger"], log["trigger_t"]),
                                  ("light_sleep", expected["trigger"], expected["trigger_t"]), n.lines)
                 self.assertEqual(n.snooz.fades, [(log["fade_start"], FADE_MINUTES * 60)])
-                self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+                self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
                 self.assertIsNone(log["finished"])
 
     def test_switching_off_and_back_on_during_the_fade_still_buzzes(self):
@@ -384,7 +471,7 @@ class AlarmRunTests(unittest.TestCase):
                 n.write_settings(enabled=True)
                 n.run_until(self.alarm)
                 self.assertEqual(n.snooz.fades, [(fade_start, FADE_MINUTES * 60)])  # no second fade
-                self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+                self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
                 log = n.wake_log()
                 self.assertEqual((log["reason"], log["fade_start"], log["finished"]),
                                  ("light_sleep", fade_start, None))
@@ -396,7 +483,7 @@ class AlarmRunTests(unittest.TestCase):
         n.step()
         n.write_settings(enabled=True)
         n.run_until(self.alarm + 300)
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm), ("stop", self.alarm + 40)])
+        self.assertEqual(n.watch.sent, [("alarm", self.alarm - 60), ("stop", self.alarm + 40)])
         log = n.wake_log()
         self.assertEqual((log["reason"], log["buzz"]["stopped"], log["finished"]),
                          ("disabled", "disabled", self.alarm + 40))
@@ -423,7 +510,7 @@ class AlarmRunTests(unittest.TestCase):
         log = n.wake_log()
         self.assertEqual(log["reason"], "fallback (no watch data)")
         self.assertEqual(n.snooz.fades, [(self.latest_start, FADE_MINUTES * 60)])
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
         self.assertEqual(len([line for line in n.lines if "could not be read" in line]), 1, n.lines)
 
     def test_window_shorter_than_the_fade(self):
@@ -461,7 +548,7 @@ class AlarmRunTests(unittest.TestCase):
             restarted.tick()
         # the restart also stopped snooz_ctl.py, so the fade starts again, still ending by the alarm
         self.assertEqual(snooz.fades, [(restarted_at, self.alarm - restarted_at)])
-        self.assertEqual(watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
         log = n.wake_log()
         self.assertEqual((log["reason"], log["fade_start"], log["fade_end"]), ("light_sleep", fade_start, self.alarm))
         self.assertEqual((log["snooz"]["started"], log["snooz"]["attempts"]), (restarted_at, 2))
@@ -478,7 +565,26 @@ class AlarmRunTests(unittest.TestCase):
         n.run_until(self.alarm)
         log = n.wake_log()
         self.assertEqual((log["snooz"]["ok"], log["snooz"]["attempts"], log["fade_start"]), (False, 3, ls))
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
+
+    def test_failed_fade_is_tried_again_during_the_ramp(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 200)
+        self.assertEqual(n.controller.alarm.state, BUZZING)
+        n.snooz.finish(ok=False)
+        n.step()
+        self.assertEqual(n.snooz.fades[1:], [(self.alarm - 190, 190)])
+
+    def test_restart_during_the_ramp_carries_on_with_the_fade_too(self):
+        n = Night(self, [], self.alarm, self.window_start - 300)
+        n.run_until(self.alarm - 200)
+        snooz, watch = FakeSnooz(n.clock), FakeWatch(n.clock)
+        restarted = WakeController(n.paths, n.clock, snooz, watch, n.lines.append)
+        restarted.tick()
+        self.assertEqual(restarted.alarm.state, BUZZING)
+        self.assertEqual(snooz.fades, [(self.alarm - 190, 190)])
+        self.assertEqual((watch.sent, watch.details), ([("alarm", self.alarm - 190)], [{"at": self.alarm}]))
+        self.assertEqual(n.wake_log()["buzz"]["first_sent"], self.alarm - RAMP)
 
     def test_no_fade_retry_once_switched_off_or_too_close_to_the_alarm(self):
         for case in ("switched off", "too close"):
@@ -533,7 +639,7 @@ class AlarmRunTests(unittest.TestCase):
         n.write_settings(alarm_time=hhmm(self.alarm - 300), updated=n.clock.now)
         n.step()
         self.assertEqual(n.controller.alarm.plan.alarm_unix, self.tomorrow(self.alarm - 300))
-        self.assertEqual((len(n.snooz.fades), n.watch.sent), (1, [("alarm", self.alarm)]))
+        self.assertEqual((len(n.snooz.fades), n.watch.sent), (1, [("alarm", self.alarm - 60)]))
         self.assertEqual(n.wake_log(), ran)
 
     def test_alarm_saved_before_its_time_still_runs_late_after_a_reboot(self):
@@ -590,7 +696,7 @@ class AlarmRunTests(unittest.TestCase):
         self.assertTrue(snooz["ok"])
         self.assertEqual(snooz["attempts"], 1)
         self.assertTrue(log["fade_start"] < snooz["finished"] <= self.alarm)
-        self.assertEqual(log["buzz"], {"first_sent": self.alarm, "resends": 0, "awake": self.alarm + 35,
+        self.assertEqual(log["buzz"], {"first_sent": self.alarm - RAMP, "resends": 3, "awake": self.alarm + 35,
                                        "stopped": "button", "watch_connected": True})
         self.assertEqual(log["tuning"], DEFAULT_TUNING)
         self.assertEqual(log["finished"], self.alarm + 40)
@@ -643,7 +749,7 @@ class SunriseTests(unittest.TestCase):
                                         "started": self.start, "finished": self.off, "stopped": "timeout", "ok": True,
                                         "returncode": 0, "output": ["off"], "attempts": 1})
         self.assertEqual((log["finished"], log["buzz"]["stopped"]), (self.alarm + 10, "button"))
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
         n.run_until(self.off + 600)
         self.assertEqual(len(n.light.starts), 1)
 
@@ -737,7 +843,7 @@ class SunriseTests(unittest.TestCase):
         n.step()
         self.assertEqual(n.light.starts, [(self.start, self.args), (self.alarm - 580, self.args)])
         n.run_until(self.alarm)
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm))
 
     def test_switched_off_before_it_starts_it_never_does(self):
         n = self.night(-2400, sunrise_enabled=False)
@@ -772,7 +878,7 @@ class SunriseTests(unittest.TestCase):
         self.assertEqual(len(n.light.starts), 3)
         latest = self.alarm - FADE_MINUTES * 60
         self.assertEqual(n.snooz.fades, [(latest, FADE_MINUTES * 60)])
-        self.assertEqual(n.watch.sent, [("alarm", self.alarm)])
+        self.assertEqual(n.watch.sent, alarm_sends(self.alarm - RAMP, self.alarm + 30))
 
     def test_restart_turns_it_back_on(self):
         for when, offset in (("ramp, window", -900), ("ramp, fade", -300), ("hold, after the button", 1200)):
@@ -788,7 +894,7 @@ class SunriseTests(unittest.TestCase):
                 self.assertEqual((light["started"], light["finished"], light["attempts"]), (self.start, None, 2))
                 n.run_until(self.off)
                 self.assertEqual((n.light_log()["stopped"], n.light_log()["finished"]), ("timeout", self.off))
-                self.assertEqual(n.watch.sent[0], ("alarm", self.alarm))
+                self.assertEqual(n.watch.sent[0], ("alarm", self.alarm - RAMP))
                 self.assertEqual(n.wake_log()["buzz"]["stopped"], "button" if offset > 0 else "timeout")
 
     def test_switched_off_then_restarted_in_the_hold_switching_on_brings_it_back(self):
@@ -1167,8 +1273,11 @@ class WatchCommanderTests(unittest.TestCase):
             clock = FakeClock(1792000000)
             watch = WatchCommander(paths, clock)
             self.assertEqual(watch.status(), WatchStatus(False, None, None))
-            watch.send("alarm")
-            self.assertEqual(json.loads(paths.cmd.read_text()), {"cmd": "alarm", "sent": clock.now})
+            watch.send("stop")
+            self.assertEqual(json.loads(paths.cmd.read_text()), {"cmd": "stop", "sent": clock.now})
+            watch.send("alarm", at=clock.now + 300)
+            self.assertEqual(json.loads(paths.cmd.read_text()),
+                             {"cmd": "alarm", "sent": clock.now, "at": clock.now + 300})
             paths.status.write_text(json.dumps({"connected": True, "last_row": clock.now - 5, "awake": None,
                                                 "updated": clock.now - 30}))
             self.assertEqual(watch.status(), WatchStatus(True, clock.now - 5, None))

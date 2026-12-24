@@ -13,16 +13,18 @@ alarm_time in ~/sleeptracker/settings.json is the time to be awake by. From wind
 tonight's watch CSV goes through the same Detector as the web app's chart, and the first arousal starts
 the SNOOZ fade. With none by alarm - fade_minutes the fade starts anyway; a window no longer than the fade
 means no watching, and a window_minutes fade from when the window opens. The fade is timed to end by the
-alarm, and a failed one is tried again while there is time. At the alarm, watch_logger.py is asked
-(through watch-cmd.json) to buzz the watch until its button is pressed, for up to 10 minutes. Each night
-is logged to ~/sleeptracker/data/wake-DATE.json.
+alarm, and a failed one is tried again while there is time. Shortly before the last five minutes,
+watch_logger.py is asked (through watch-cmd.json) to put up the watch's alarm screen: from five minutes
+before the alarm it buzzes once a minute, each stronger than the last, then from the alarm every 30 seconds
+until its button is pressed, for up to 10 minutes. Each night is logged to ~/sleeptracker/data/wake-DATE.json.
 
 Alongside, and never holding up the fade or the buzz, sunrise/sunrise.py brightens the LED strip over the
 30 minutes before the alarm and holds it at full for an hour after, unless it is turned off in the web app
 (light-cmd.json), the alarm or the light is switched off, or the alarm moves.
 
 Settings are re-read whenever settings.json changes. Before an alarm's window opens a change just replans it;
-inside it only what has not happened yet moves (a started fade runs on; "off" then "on" before the buzz resumes).
+inside it only what has not happened yet moves (a started fade runs on; "off" then "on" before the buzz ramp
+resumes).
 """
 import argparse
 import json
@@ -56,7 +58,10 @@ FADE_ATTEMPTS = 3                 # tries at the SNOOZ fade, e.g. when snooz_ctl
 NO_DATA_SECONDS = 180             # no watch rows this recent means the logger isn't delivering
 BUZZ_RESEND_SECONDS = 120         # ask again this often while connected and the button isn't pressed
 BUZZ_GIVE_UP_SECONDS = 600        # stop asking this long after the alarm (the watch gives up too)
-AWAKE_SLACK_SECONDS = 60          # a button press this soon before the alarm still counts as awake
+BUZZ_RAMP_SECONDS = 300           # the watch's buzz ramp (RAMP in pilog.alarm.js): a step a minute, ending at the alarm
+BUZZ_HEAD_START_SECONDS = 30      # its alarm screen is asked for this long before the first step: the command takes
+                                  # up to a tick, the logger's poll and a Bluetooth write to get there
+AWAKE_SLACK_SECONDS = 60          # a button press this soon before the alarm screen went up still counts
 STATUS_MAX_AGE_SECONDS = 60       # an older watch-status.json means the logger is gone
 FADE_TIMEOUT_SLACK_SECONDS = 120  # on top of the fade itself: finding and connecting to the SNOOZ
 OUTPUT_LINES = 5                  # lines of snooz_ctl.py / sunrise.py output kept in the wake log
@@ -229,6 +234,11 @@ def upcoming_alarm(paths: Paths, settings: dict, now: float, last_done: int | No
     return plan
 
 
+def screen_time(plan: Plan) -> int:
+    """When the watch's alarm screen is asked for, unless the fade starts later still."""
+    return plan.alarm_unix - BUZZ_RAMP_SECONDS - BUZZ_HEAD_START_SECONDS
+
+
 def smart_window(plan: Plan) -> bool:
     return plan.window_minutes > 0 and plan.window_start < plan.latest_start
 
@@ -343,15 +353,15 @@ class WatchCommander:
         self.paths = paths
         self.clock = clock
 
-    def send(self, cmd: str) -> None:
-        write_json_atomic(self.paths.cmd, {"cmd": cmd, "sent": int(self.clock())})
+    def send(self, cmd: str, **details) -> None:
+        write_json_atomic(self.paths.cmd, {"cmd": cmd, "sent": int(self.clock()), **details})
 
     def status(self) -> WatchStatus:
         return read_watch_status(self.paths.status, self.clock())
 
 
 class DryRunWatch(WatchCommander):
-    def send(self, cmd: str) -> None:
+    def send(self, cmd: str, **details) -> None:
         _print(f"{stamp(self.clock())} [dry run] would ask the watch logger to send {cmd!r}")
 
 
@@ -571,7 +581,7 @@ class WakeController:
     """Runs one alarm at a time; tick() is called every POLL_SECONDS.
 
     snooz needs start(seconds) -> bool and result() -> dict | None (see SnoozFader);
-    watch needs send(cmd) and status() -> WatchStatus (see WatchCommander);
+    watch needs send(cmd, **details) and status() -> WatchStatus (see WatchCommander);
     light needs start(start, full, off, brightness) -> bool, stop(turn_off=True) and result() -> dict | None
     (see SunriseLight). Without a light there is no sunrise track, so tests never drive the real strip.
     """
@@ -655,8 +665,8 @@ class WakeController:
             if now >= alarm.plan.alarm_unix + BUZZ_GIVE_UP_SECONDS:
                 return  # over: _step closes it and _ensure_alarm plans the next one
             self._revive(now)
-        if alarm.state == BUZZING:
-            return  # the buzz has started: only switching the alarm off stops it
+        if alarm.state == BUZZING and now >= alarm.plan.alarm_unix:
+            return  # the alarm time has come: only switching the alarm off stops the buzz
         plan = upcoming_alarm(self.paths, self.settings, now, self.last_done)
         tuning = self.settings["tuning"]
         if plan == alarm.plan and tuning == alarm.tuning:
@@ -665,7 +675,9 @@ class WakeController:
             self.alarm = None  # _ensure_alarm plans it again
         elif alarm.state == WINDOW:
             self._replan_window(alarm, plan, tuning, now)
-        elif plan.alarm_unix != alarm.plan.alarm_unix:  # FADING: only the buzz can still move
+        elif plan.alarm_unix != alarm.plan.alarm_unix:  # FADING, or the watch's ramp: only the buzz can still move
+            if alarm.state == BUZZING:
+                self._end_ramp(alarm, now)
             if plan.window_start <= now:
                 alarm.plan = alarm.plan._replace(alarm_time=plan.alarm_time, alarm_unix=plan.alarm_unix)
                 alarm.log.update(alarm_time=plan.alarm_time, alarm_unix=plan.alarm_unix)
@@ -698,6 +710,8 @@ class WakeController:
         if alarm.state == IDLE:
             self.alarm = None
             return
+        if alarm.state == BUZZING and now < alarm.plan.alarm_unix:
+            self._end_ramp(alarm, now)  # as in the fade: switching back on before the alarm is over resumes it
         if alarm.state == BUZZING:  # the owner is up and has silenced it: final, even if switched back on
             if alarm.log["buzz"]["first_sent"]:
                 self._send_stop(now)
@@ -774,7 +788,7 @@ class WakeController:
         alarm.state = BUZZING if buzz_started else FADING
         alarm.logging = True
         self._say(now, f"wake.py restarted during the {clock12(alarm.plan.alarm_unix)} alarm: carrying on")
-        if (cut_short and alarm.state == FADING and snooz["attempts"] < FADE_ATTEMPTS
+        if (cut_short and snooz["attempts"] < FADE_ATTEMPTS
                 and now < alarm.plan.alarm_unix and self._start_snooz(alarm, now)):
             self._say(now, f"starting the SNOOZ fade again, until {clock12(alarm.log['fade_end'])}")
         self._write_log(alarm)
@@ -790,8 +804,8 @@ class WakeController:
             self._open_window(now)
         elif alarm.state == WINDOW:
             self._watch_window(now)
-        elif alarm.state == FADING and now >= alarm.plan.alarm_unix:
-            alarm.state = BUZZING
+        elif alarm.state == FADING and now >= screen_time(alarm.plan):
+            alarm.state = BUZZING  # a fade shorter than the ramp starts the ramp part-way up
         elif alarm.state == BUZZING:
             self._buzz(now)
         elif alarm.state == CANCELLED and now >= alarm.plan.alarm_unix + BUZZ_GIVE_UP_SECONDS:
@@ -885,7 +899,8 @@ class WakeController:
             return
         detail = result["output"][-1] if result["output"] else f"exit code {result['returncode']}"
         # not after the alarm was switched off or replaced, and only while a fade can still end by the alarm
-        again = (owner is self.alarm and owner.state == FADING and owner.log["snooz"]["attempts"] < FADE_ATTEMPTS
+        again = (owner is self.alarm and owner.state in (FADING, BUZZING)
+                 and owner.log["snooz"]["attempts"] < FADE_ATTEMPTS
                  and now < owner.plan.alarm_unix - MIN_FADE_SECONDS)
         self._say(now, f"SNOOZ fade failed: {detail}" + (". Trying again" if again else ""))
         if again and self._start_snooz(owner, now):
@@ -895,7 +910,9 @@ class WakeController:
         alarm = self.alarm
         buzz = alarm.log["buzz"]
         status = self.watch.status()
-        if status.awake is not None and status.awake >= alarm.plan.alarm_unix - AWAKE_SLACK_SECONDS:
+        # Only a press on this alarm's screen: an earlier one this morning may have ended another alarm
+        screen_up = buzz["first_sent"] or alarm.plan.alarm_unix
+        if status.awake is not None and status.awake >= screen_up - AWAKE_SLACK_SECONDS:
             buzz.update(awake=status.awake, stopped="button")
             self._say(now, f"watch button pressed at {clock12(status.awake)}: alarm done")
             self._finish(now)
@@ -917,16 +934,29 @@ class WakeController:
             return
         if alarm.last_sent is not None and now - alarm.last_sent < BUZZ_RESEND_SECONDS:
             return
-        self.watch.send("alarm")
+        self.watch.send("alarm", at=alarm.plan.alarm_unix)
         alarm.last_sent = now
         buzz["watch_connected"] = True
         if buzz["first_sent"] is None:
             buzz["first_sent"] = now
-            self._say(now, "alarm time: buzzing the watch until its button is pressed")
+            if now < alarm.plan.alarm_unix:
+                self._say(now, "alarm screen up on the watch: it buzzes stronger each minute until "
+                               f"{clock12(alarm.plan.alarm_unix)}, then until its button is pressed")
+            else:
+                self._say(now, "alarm time: buzzing the watch until its button is pressed")
         else:
             buzz["resends"] += 1
-            self._say(now, "no button press yet: asking the watch to buzz again")
+            self._say(now, "no button press yet: sending the alarm to the watch again")
         self._write_log(alarm)
+
+    def _end_ramp(self, alarm: Alarm, now: int) -> None:
+        """Before the alarm time the ramp can still be called off: the watch goes back to its clock and the
+        alarm to its fade, as if the ramp had not started."""
+        buzz = alarm.log["buzz"]
+        if buzz["first_sent"]:
+            self._send_stop(now)
+        buzz.update(first_sent=None, resends=0)
+        alarm.state, alarm.last_sent = FADING, None
 
     def _send_stop(self, now: int) -> None:
         try:
@@ -1188,8 +1218,10 @@ def show_status(paths: Paths) -> int:
         else:
             why = "the window is no longer than the fade" if plan.window_minutes else "window 0"
             steps.append((plan.latest_start, f"starts the {fade}-minute SNOOZ fade (no smart window: {why})"))
-        steps.append((plan.alarm_unix, f"the SNOOZ is quiet and the watch buzzes until you press its button, "
-                                       f"for up to {BUZZ_GIVE_UP_SECONDS // 60} minutes"))
+        steps.append((max(plan.alarm_unix - BUZZ_RAMP_SECONDS, plan.latest_start),
+                      "the watch starts buzzing once a minute, gently at first and stronger each time"))
+        steps.append((plan.alarm_unix, f"the SNOOZ is quiet and the watch buzzes every 30 seconds until you press "
+                                       f"its button, for up to {BUZZ_GIVE_UP_SECONDS // 60} minutes"))
         if settings["sunrise_enabled"]:
             start, full, off = sunrise_times(plan.alarm_unix)
             brightness = settings["sunrise_brightness"]
@@ -1241,8 +1273,9 @@ def show_simulation(paths: Paths, date: str) -> int:
               f"{clock12(result['latest_start'])}.")
     else:
         print("No smart window.")
+    ramp_start = max(alarm - BUZZ_RAMP_SECONDS, result["fade_start"])
     print(f"The SNOOZ fade would have run from {clock12(result['fade_start'])} to {clock12(result['fade_end'])}, "
-          f"and the watch would have buzzed at {clock12(alarm)}.")
+          f"and the watch's buzz would have built up from {clock12(ramp_start)} to {clock12(alarm)}.")
     return 0
 
 

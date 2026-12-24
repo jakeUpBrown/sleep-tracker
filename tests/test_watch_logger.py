@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from watch import watch_logger  # noqa: E402
-from watch.watch_logger import Recorder, clock12, command_js, read_command, write_status  # noqa: E402
+from watch.watch_logger import Command, Recorder, clock12, command_js, read_command, write_status  # noqa: E402
 
 GOOD_LINE = "PL,1792025223,125,1.234,0.050,0.01,-0.70,0.71,55,80,90"
 
@@ -39,8 +39,16 @@ class ReadCommandTest(TempDirTest):
     def test_returns_cmd_and_deletes_file(self):
         now = time.time()
         path = self.write_cmd({"cmd": "alarm", "sent": int(now) - 10})
-        self.assertEqual(read_command(path, now), "alarm")
+        self.assertEqual(read_command(path, now), Command("alarm", None))
         self.assertFalse(path.exists())
+
+    def test_alarm_time_comes_with_the_command_when_it_is_a_number(self):
+        now = time.time()
+        for at, expected in ((1792025400, 1792025400), (1792025400.7, 1792025400), ("soon", None), (True, None),
+                             (float("nan"), None), (None, None)):
+            with self.subTest(at=at):
+                path = self.write_cmd({"cmd": "alarm", "sent": int(now), "at": at})
+                self.assertEqual(read_command(path, now), Command("alarm", expected))
 
     def test_missing_file_is_none(self):
         self.assertIsNone(read_command(self.dir / "watch-cmd.json", time.time()))
@@ -89,10 +97,22 @@ class ReadCommandTest(TempDirTest):
 
 class CommandJsTest(unittest.TestCase):
     def test_mapping(self):
-        self.assertEqual(command_js("alarm"), '\x10if(!global.PLA)load("pilog.alarm.js")\n')
-        self.assertEqual(command_js("stop"), "\x10load()\n")
-        self.assertEqual(command_js("buzz"), "\x10Bangle.buzz(1000)\n")
-        self.assertIsNone(command_js("reboot"))
+        self.assertEqual(command_js(Command("alarm")), '\x10if(!global.PLA)load("pilog.alarm.js")\n')
+        self.assertEqual(command_js(Command("stop")), "\x10if(global.PLA)load()\n")
+        self.assertEqual(command_js(Command("buzz")), "\x10Bangle.buzz(1000)\n")
+        self.assertIsNone(command_js(Command("reboot")))
+
+    def test_alarm_with_its_time_reloads_the_screen_only_for_a_different_time(self):
+        self.assertEqual(command_js(Command("alarm", 1792025400)),
+                         '\x10if(global.PLA!=1792025400&&(Date.now()>=1792025400000||'
+                         '(require("Storage").read("pilog.alarm.js",0,1500)||"").indexOf("RAMP")>0)){'
+                         'try{require("Storage").writeJSON("pilog.alarm.json",{at:1792025400})}catch(e){}'
+                         'load("pilog.alarm.js")}\n')
+        self.assertEqual(command_js(Command("stop", 1792025400)), "\x10if(global.PLA)load()\n")
+
+    def test_the_ramp_check_finds_the_marker_in_the_watch_app(self):
+        source = (Path(watch_logger.__file__).parent / "src" / "pilog.alarm.js").read_text()
+        self.assertGreater(source[:1500].find("RAMP"), 0)
 
 
 class WriteStatusTest(TempDirTest):

@@ -110,7 +110,9 @@ def summarise_logs(logs: dict) -> None:
         return
     leads = [(log["alarm_unix"] - log["fade_start"]) / 60 for log in ran]
     buzz = [log.get("buzz") or {} for log in ran]
-    presses = [b["awake"] - b["first_sent"] for b in buzz if b.get("awake") and b.get("first_sent")]
+    # from the alarm time, not first_sent: since the buzz ramp that is when the alarm screen went up
+    presses = [log["buzz"]["awake"] - log["alarm_unix"] for log in ran
+               if (log.get("buzz") or {}).get("awake") and log["buzz"].get("first_sent")]
     print(f"\n{len(ran)} wake logs with a fade (what the alarm really did)")
     print(f"  reasons: {dict(Counter(log.get('reason') for log in ran))}")
     print(f"  triggers: {dict(Counter((log.get('trigger') or 'none').split()[0] for log in ran))}")
@@ -118,7 +120,7 @@ def summarise_logs(logs: dict) -> None:
     print(f"  buzz ended by: {dict(Counter(b.get('stopped') for b in buzz))}; "
           f"never sent because already awake: {sum(1 for b in buzz if b.get('awake') and not b.get('first_sent'))}")
     if presses:
-        print(f"  button pressed a median {median(presses):.0f} s after the first buzz ({len(presses)} mornings)")
+        print(f"  button pressed a median {median(presses):.0f} s after the alarm time ({len(presses)} mornings)")
 
 
 def main() -> int:

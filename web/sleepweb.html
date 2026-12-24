@@ -446,9 +446,11 @@ function updateSummary() {
   const before = mins => clock(new Date(end - mins * 60000));
   // as wake.py: light sleep is watched for only when the window is longer than the fade;
   // otherwise the fade starts when the window opens
+  // as wake.py's BUZZ_RAMP_SECONDS: the watch's ramp is the last 5 minutes, or the whole of a shorter fade
+  const buzz = `The watch buzzes once a minute from ${before(Math.min(5, win > fade || !win ? fade : win))}, gently at first and stronger each time, then every 30 seconds from ${clock(end)} until you press its button.`;
   const snooz = win > fade
-    ? `Between ${before(win)} and ${clock(end)}, when you're in light sleep, the SNOOZ fades out over ${fade} min. The watch buzzes at ${clock(end)} if you're still asleep.`
-    : `The SNOOZ fades out from ${before(win ? win : fade)} to ${clock(end)}, then the watch buzzes at ${clock(end)}.`
+    ? `Between ${before(win)} and ${clock(end)}, when you're in light sleep, the SNOOZ fades out over ${fade} min. ${buzz}`
+    : `The SNOOZ fades out from ${before(win ? win : fade)} to ${clock(end)}. ${buzz}`
       + (win ? " To watch for light sleep, make the window longer than the fade." : "");
   $("summary").textContent = snooz + sunriseSentence(end);
 }
@@ -646,7 +648,7 @@ function actualLine(act) {
   if (act.fade != null) parts.push(act.fadeFailed
     ? `the SNOOZ fade at ${at(act.fade)}${why ? ` (${why})` : ""} failed`
     : `the fade started at ${at(act.fade)}${why ? ` (${why})` : ""}`);
-  if (act.buzz != null) parts.push(`the watch buzzed at ${at(act.buzz)}`);
+  if (act.buzz != null) parts.push(`the watch started buzzing at ${at(act.buzz)}`);
   else if (act.notConnected) parts.push("the watch wasn't connected, so the Pi couldn't buzz it");
   if (act.awake != null) parts.push(`you pressed the button at ${at(act.awake)}`);
   if (ENDINGS[act.reason]) parts.push(ENDINGS[act.reason]);

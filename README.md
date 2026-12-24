@@ -1,6 +1,6 @@
 # Sleep Tracker
 
-A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and heart rate all night and streams it to a Raspberry Pi 3B+. The Pi saves each night, controls a SNOOZ white noise machine over Bluetooth, and serves a small web app on the home network where you set the alarm, keep a sleep diary and look at your sleep. Inside a window before your alarm time it waits for a sign of light sleep, then fades the SNOOZ out to wake you gently. An LED strip ramps up a 30-minute sunrise that reaches full brightness at the alarm time. The watch buzz at the alarm time is the last resort. During the day the Pi keeps the watch's battery at a cap (80% by default) by switching its dock's power, so the battery isn't held at 100% for hours.
+A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and heart rate all night and streams it to a Raspberry Pi 3B+. The Pi saves each night, controls a SNOOZ white noise machine over Bluetooth, and serves a small web app on the home network where you set the alarm, keep a sleep diary and look at your sleep. Inside a window before your alarm time it waits for a sign of light sleep, then fades the SNOOZ out to wake you gently. An LED strip ramps up a 30-minute sunrise that reaches full brightness at the alarm time. The watch buzzes gently from 5 minutes before the alarm time, a little stronger each minute, and keeps buzzing from the alarm time until you press its button. During the day the Pi keeps the watch's battery at a cap (80% by default) by switching its dock's power, so the battery isn't held at 100% for hours.
 
 | Folder | Runs on | What it does |
 |---|---|---|
@@ -68,7 +68,7 @@ Recording starts by itself once you take the watch off the charger and it moves 
 
 The app also puts the battery level and charger state in the watch's Bluetooth advertisement, which is how the Pi watches the charge from across the room without connecting.
 
-At the alarm time the Pi switches the watch to a "Wake up" screen that buzzes every 30 seconds. Press the button to stop it (touching the screen does nothing, so rolling over can't silence it). It gives up after 10 minutes. Recording keeps running underneath.
+Shortly before the last five minutes the Pi switches the watch to a "Wake up" screen. From five minutes before the alarm time it buzzes once a minute, gently at first and a little stronger each time, with the sixth and strongest buzz at the alarm time; from then on it buzzes three times every 30 seconds. Press the button to stop it at any point (touching the screen does nothing, so rolling over can't silence it). It gives up 10 minutes after the alarm time. Recording keeps running underneath. The six steps are the `RAMP` list at the top of `watch/src/pilog.alarm.js`, as motor power and length.
 
 ## LED sunrise strip
 
@@ -138,11 +138,11 @@ If the Pi lost the watch during the night, put the watch's copy back into that n
 
 1. From 6:00 AM it follows the watch data the logger is saving. At the first sign of light sleep (a movement burst, turning over, or a heart-rate rise) it starts fading the SNOOZ out.
 2. If it sees nothing by 6:15 AM, the fade starts then anyway. The fade is timed to end by the alarm time, so the room is quiet by 6:30 AM. If the fade fails (for example the SNOOZ wasn't found), it tries again while a fade can still end in time, up to 3 tries in all; a failed fade shows on that night's chart.
-3. At 6:30 AM the watch shows "Wake up" and buzzes every 30 seconds until you press the button, for up to 10 minutes. Keep the watch's own alarm set a few minutes later as the backup.
+3. Just before 6:25 AM the watch shows "Wake up", and from 6:25 AM it buzzes once a minute, gently at first and stronger each time. From 6:30 AM it buzzes every 30 seconds until you press the button, for up to 10 minutes. Pressing the button during the gentle buzzes counts as awake and ends the alarm; the fade and the light carry on. Keep the watch's own alarm set a few minutes later as the backup.
 
 The sunrise light runs alongside, on its own clock: from 6:00 AM it ramps from deep red through orange to warm white, full by 6:30 AM, whatever the light-sleep watching does, and stays on until 7:30 AM. It turns off sooner with **Turn light off** in the web app, or when you switch the alarm off. Pressing the watch button doesn't turn it off. If the strip fails, it tries again up to 3 times while there is time.
 
-For this to work the SNOOZ has to be on at bedtime and stay on until the alarm (its own button, or the web app's SNOOZ tab), and the watch has to be on your wrist and recording for the light-sleep part and the buzz. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. Switching the alarm off during the window or the fade and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off while the watch is buzzing silences it for good.
+For this to work the SNOOZ has to be on at bedtime and stay on until the alarm (its own button, or the web app's SNOOZ tab), and the watch has to be on your wrist and recording for the light-sleep part and the buzz. Without watch data it still does step 2 and tries step 3. With the window set to "Off" there is no light-sleep watching: the fade runs for the last 15 minutes before the alarm. A window no longer than the fade doesn't watch either: the fade starts when the window opens, so a 15-minute window with a 30-minute fade gives a 15-minute fade from 6:15 AM. Settings you save take effect within seconds, even inside the window. A wake-up time that has already passed when you save it is for the next day. A fade shorter than 5 minutes shortens the watch's gentle buzzes to match: they start with the fade, part-way up. Switching the alarm off before the alarm time (in the window, the fade or the gentle buzzes) and back on before 10 minutes past the alarm brings that morning's alarm back; switching it off once the alarm time has come silences it for good. Moving the alarm time works the same way: up to the alarm time the buzz moves with it. Both need the watch in Bluetooth range: once its gentle buzzes have started, a watch the Pi can't reach for 5 minutes carries on by itself and buzzes at the old time.
 
 Checks you can run over SSH:
 
@@ -267,7 +267,7 @@ To control it without the web app:
 | `~/sleeptracker/data/wake-YYYY-MM-DD.json` | What the alarm did each night |
 | `~/sleeptracker/settings.json` | Alarm settings from the web app |
 | `~/sleeptracker/watch-status.json` | Written by the logger: what it is doing (searching, waiting, connected), when the watch was last heard, when did data last arrive, when was the button pressed, battery level and charger state |
-| `~/sleeptracker/watch-cmd.json` | Written by `wake.py` when it wants the watch to buzz; the logger sends it on and deletes it |
+| `~/sleeptracker/watch-cmd.json` | Written by `wake.py` when it wants the watch's alarm screen up (with the alarm time), stopped, or a test buzz; the logger sends it on and deletes it |
 | `~/sleeptracker/light-cmd.json` | Written by the web app's **Turn light off**; `wake.py` turns the light off and deletes it |
 | `~/sleeptracker/notify.json` | Made by `notify.py --setup`: the ntfy topic for the phone notification and the address a tap opens (keep private) |
 | `~/sleeptracker/later-notified.json` | Written by the web app: which nights' hour-later notification has gone out, so none is sent twice |
@@ -316,7 +316,7 @@ scp -r <user>@<pi-address>:sleeptracker/data "D:/Coding Projects/Github/sleep-tr
 
 ## Changing the code
 
-- **Watch app**: edit the readable sources in `watch/src/`, then run `python3 watch/build_installer.py` to rebuild `watch/pilog_install.js`, and commit both. Bump `VERSION` in the build script when the app changes.
+- **Watch app**: edit the readable sources in `watch/src/`, then run `python3 watch/build_installer.py` to rebuild `watch/pilog_install.js`, and commit both. Bump `VERSION` in the build script when the app changes. Where Node is installed (a laptop, not the Pi), `tests/test_watch_alarm.py` runs the alarm screen on a fake watch; elsewhere it is skipped.
 - **Web app**: it uses only the Python standard library. To try it on a laptop, run `python3 web/sleepweb.py --port 8000`. It reads and writes `~/sleeptracker` on whatever machine it runs on. To have something to look at, make a synthetic night first: `python3 analysis/make_test_night.py --date 2026-10-13 --out ~/sleeptracker/data --turnover-at 06:08` (the turnover time has to fall inside the night, and it won't overwrite an existing file). The hour-later notification is `web/notify.py`: `later_due()` and `check_later()` decide when to send and are tested in `tests/test_notify.py`. Without a `notify.json` nothing is sent, so a laptop never notifies.
 - **Sunrise**: `sunrise.py ... --fake` prints the colours instead of driving the strip, so the ramp can be checked on a laptop. `wake.py` is the only process that drives the strip during an alarm; the web app asks it to turn the light off through `light-cmd.json`.
 - **SNOOZ and Lamp tabs**: run `python3 snooz/snooz_service.py --fake` and `python3 sunrise/lamp.py --fake` beside the web app to try them on a laptop with a pretend SNOOZ and a lamp that prints its colours.

@@ -20,11 +20,13 @@ whether it was stopped by hand (charge.py powers the dock for those last two).
 """
 import asyncio
 import json
+import math
 import os
 import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     from bleak import BleakClient, BleakScanner
@@ -49,13 +51,25 @@ SCAN_SECONDS = 6    # short scans with pauses leave the Pi's one radio free for 
 PAUSE_SECONDS = 14
 IDLE_DISCONNECT_SECONDS = 30  # connected, the watch says it stopped recording, and no row for this long
 SEARCHING, WAITING, CONNECTED = "searching", "waiting", "connected"
-# \x10 stops the watch echoing these back. "alarm" leaves a running alarm screen alone (it sets PLA):
-# reloading it would restart the screen's own 10-minute give-up timer.
+# \x10 stops the watch echoing these back. "alarm" leaves a running alarm screen for the same alarm time alone
+# (it sets PLA to that time): reloading it would start the screen's buzz ramp again. The screen reads the time
+# from the file; if that can't be written (Storage full) it still loads, and takes the alarm to be now.
+# A watch app from before the ramp (no RAMP in it) would buzz at full strength at once, so it is only
+# loaded from the alarm time on. Without a time the alarm is now, and any running alarm screen is left alone.
+ALARM_JS = ('\x10if(global.PLA!={at}&&(Date.now()>={at}000||'
+            '(require("Storage").read("pilog.alarm.js",0,1500)||"").indexOf("RAMP")>0)){{'
+            'try{{require("Storage").writeJSON("pilog.alarm.json",{{at:{at}}})}}catch(e){{}}'
+            'load("pilog.alarm.js")}}\n')
 WATCH_JS = {
     "alarm": '\x10if(!global.PLA)load("pilog.alarm.js")\n',
-    "stop": "\x10load()\n",
+    "stop": "\x10if(global.PLA)load()\n",  # only an alarm screen: not whatever else the watch is showing
     "buzz": "\x10Bangle.buzz(1000)\n",
 }
+
+
+class Command(NamedTuple):
+    cmd: str
+    at: int | None = None  # "alarm" only: the alarm time, which the watch's buzz ramp leads up to
 
 
 def clock12(t: datetime, seconds: bool = False) -> str:
@@ -81,7 +95,7 @@ def discard(path: Path) -> bool:
         return False
 
 
-def read_command(path: Path, now: float) -> str | None:
+def read_command(path: Path, now: float) -> Command | None:
     """The command waiting in `path`, or None. The file is deleted whatever it held."""
     try:
         text = path.read_text()
@@ -103,11 +117,15 @@ def read_command(path: Path, now: float) -> str | None:
     if now - sent > COMMAND_MAX_AGE:
         print(f"{stamp()} dropped a stale '{cmd}' command, sent {int(now - sent) // 60} min ago")
         return None
-    return cmd
+    at = message.get("at")
+    usable = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
+    return Command(cmd, int(at) if usable else None)
 
 
-def command_js(cmd: str) -> str | None:
-    return WATCH_JS.get(cmd)
+def command_js(command: Command) -> str | None:
+    if command.cmd == "alarm" and command.at is not None:
+        return ALARM_JS.format(at=command.at)
+    return WATCH_JS.get(command.cmd)
 
 
 def advert_flags(manufacturer_data: dict | None) -> int | None:
@@ -257,15 +275,15 @@ async def send(client: BleakClient, text: str) -> None:
 
 
 async def send_waiting_command(client: BleakClient) -> None:
-    cmd = read_command(CMD, time.time())
-    if cmd is None:
+    command = read_command(CMD, time.time())
+    if command is None:
         return
-    js = command_js(cmd)
+    js = command_js(command)
     if js is None:
-        print(f"{stamp()} ignored an unknown watch command: {cmd!r}")
+        print(f"{stamp()} ignored an unknown watch command: {command.cmd!r}")
         return
     await send(client, js)
-    print(f"{stamp()} sent '{cmd}' to the watch")
+    print(f"{stamp()} sent '{command.cmd}' to the watch")
 
 
 async def run_session(device, recorder: Recorder) -> bool:
