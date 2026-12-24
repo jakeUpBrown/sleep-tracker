@@ -14,6 +14,7 @@ writes every minute.
 Sleep data comes from the watch logger's ~/sleeptracker/data/watch-YYYY-MM-DD.csv files,
 diary entries go to ~/sleeptracker/data/diary.json.
 The SNOOZ and Lamp tabs queue commands for snooz_service.py and lamp.py (see control/mailbox.py).
+A thread sends a phone notification when the diary's hour-later rating is due (see notify.py).
 Uses only the Python standard library, so it runs with the system python3.
 """
 import json
@@ -36,6 +37,7 @@ from control import mailbox  # noqa: E402
 from snooz.snooz_schedule import (  # noqa: E402
     FADE_CHOICES, MAX_SCHEDULES, check_schedules, next_event, stored_schedules,
 )
+import notify  # noqa: E402  (beside this file)
 
 BASE = Path.home() / "sleeptracker"
 DATA_DIR = BASE / "data"
@@ -347,6 +349,24 @@ def save_diary(body: dict, now: float | None = None) -> tuple[str, dict]:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         write_atomic(DIARY, dict(sorted(entries.items())))
     return date, entry
+
+
+def check_later_rating(now: float, send=None) -> str | None:
+    """Notify the phone when the hour-later rating is due. Only for the night the clock says it is, as the
+    page's "An hour on" card, so a rating added to an old night never sets one off."""
+    date = night_date(now)
+    return notify.check_later(BASE, date, load_diary().get(date), now, send)
+
+
+def watch_later_rating() -> None:
+    while True:
+        try:
+            note = check_later_rating(time.time())
+            if note:
+                log(note)
+        except Exception as e:  # the thread has to outlive a full disk or a bad file
+            log(f"hour-later notification check failed: {e!r}")
+        time.sleep(notify.CHECK_SECONDS)
 
 
 # ---------- sunrise light ----------
@@ -801,6 +821,7 @@ def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"Sleep web app on port {port}. Settings file: {SETTINGS}", flush=True)
+    threading.Thread(target=watch_later_rating, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -11,7 +11,7 @@ A DIY sleep tracker and smart alarm. A Bangle.js 2 watch records movement and he
 | `sunrise/` | Pi | `sunrise.py`: drives the LED strip, for the alarm's sunrise and for tests. `lamp.py` (the `sleeplamp` service) runs the web app's Lamp tab |
 | `control/` | Pi | `mailbox.py`: the small files the web app, the SNOOZ and lamp services and the alarm use to talk to each other |
 | `charge/` | Pi | `charge.py`: keeps the watch's battery at a cap while it sits in its dock, by switching the Pi's USB power |
-| `web/` | Pi | Phone web app: alarm settings, sleep diary, sleep charts and a history of every night, plus tabs that control the SNOOZ and the lamp |
+| `web/` | Pi | Phone web app: alarm settings, sleep diary, sleep charts and a history of every night, plus tabs that control the SNOOZ and the lamp. `notify.py` sends the phone notification for the diary's hour-later rating |
 | `tests/` | Laptop | Unit tests, run with `python3 -m unittest discover -s tests` |
 | `docs/` | | `wake-prediction-research.md`: what the evidence says about timing a wake-up, which factors to add from the data already collected, and which new non-intrusive data is worth it. `wake-prediction-v2-design.md`: whether the alarm should predict the best wake time (the evidence says no), and the scheduled mode and nightly trial proposed instead. `watch-charging-design.md`: how the dock power control works and what the evidence says about the charge cap |
 | `install.sh` | Pi | Installs or updates everything on the Pi |
@@ -190,9 +190,35 @@ Open the address `install.sh` printed (like `http://192.168.1.42:8000`) in Chrom
 - **Sleep card**: shows "Recording now" while the logger is getting data, the watch's battery and whether the dock is powered, and charts each night. The **Sleep depth** chart is the night at a glance: one line from Deep at the bottom to Awake at the top, built from how far movement and heart rate sit above their resting levels, averaged over a few minutes, with awake stretches at the top and detected light sleep never below the Light line. The dashed green line is a textbook sleep cycle (90 minutes by default, deep sleep early and REM late) laid from the time you fell asleep, to compare the night against. It is a reference, not a measurement: real cycles vary and wrist data cannot tell REM from deep sleep. The **Movement and heart rate** chart below shows the raw signals; shaded stretches are light sleep (gold) and awake (grey). On both, dashed lines mark falling asleep and waking up and the gold "fade" line and band show when the fade would start and end with your current settings. If the alarm ran that night, purple lines labelled faded (or fade failed), buzz and button show what it really did. The sentence under the charts says the same in words.
 - **Going to bed card**: shown at the top from 5 PM to 4 AM, for the night about to start. Note the melatonin dose (0, 3 mg, 6 mg or another amount) and how long before bed you took it, whether you smoked weed and are still high, how many beers and how long before bed the last one was, caffeine after noon, and whether tomorrow is a work day. The time you save it is kept as your bedtime. Once saved it shrinks to one line with a **Change answers** button.
 - **Diary card**: for the night picked above, filled in on waking. A 1 to 10 **Sleep rating**; a **Falling asleep** rating that follows the sleep rating (outlined) until you tap a number of its own (filled); what woke you (alarm, on your own, kids); how many times the kids woke you in the night, which opens the list of full wake-ups the watch saw so you can tick the ones they caused; **Rested right now**; and notes. If the bedtime questions were not answered at bedtime they are asked here too; otherwise they are one line with a **Change bedtime answers** button. **Rested an hour later** is the same question again after your morning routine. This is the ground truth for judging whether the alarm and the light-sleep detection do any good. Saved to `~/sleeptracker/data/diary.json`; entries from before December 2026 (melatonin and sober as yes/no, one rating) still load.
-- **An hour on card**: appears at the top an hour after you saved **Rested right now**, for up to eight hours, and asks for the hour-later rating; one tap saves it. The app can't send a phone notification yet, so you have to open it to see this.
+- **An hour on card**: appears at the top an hour after you saved **Rested right now**, for up to eight hours, and asks for the hour-later rating; one tap saves it. The Pi can send a notification to your phone at that moment: see [Phone notification](#phone-notification-for-the-hour-later-rating). Until that is set up you have to open the app to see the card.
 - **Away from home**: install Tailscale on the Pi and your phone. Run `curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`, then `sudo tailscale serve --bg 8000`. That gives the app a private HTTPS address, and on HTTPS it also opens full screen like a real app. Don't open a port on your router instead.
 - **Service commands**: `systemctl status sleepweb` checks it, and `journalctl -u sleepweb -n 20` shows the log, including each settings change.
+
+### Phone notification for the hour-later rating
+
+An hour after you save **Rested right now**, the Pi sends your phone a notification through [ntfy](https://ntfy.sh) if **Rested an hour later** is still missing. Tapping it opens the web app's Sleep tab, with the **An hour on** card at the top. It is off until you set it up, once:
+
+1. On your phone, install **ntfy** from Google Play. It needs no account.
+2. On the Pi, give it the address you open the web app at on your phone (the one `install.sh` printed, or the Tailscale HTTPS address if the tap should also work away from home):
+
+   ```bash
+   python3 ~/sleeptracker/code/web/notify.py --setup http://192.168.1.42:8000
+   ```
+
+   It makes `~/sleeptracker/notify.json` with a random topic and prints the topic. Nothing needs restarting.
+3. In the ntfy app, tap **+**, then **Subscribe to topic**, type the topic exactly as printed, and subscribe. Allow notifications when Android asks.
+4. Send a test:
+
+   ```bash
+   python3 ~/sleeptracker/code/web/notify.py --test
+   ```
+
+   It should reach the phone within seconds, and a tap should open the web app.
+
+- **One per night, at most.** It is for last night only, it isn't sent once you have given the hour-later rating, and a restart of the Pi or the web app never sends a second one. If the Pi was off at the hour, it is sent when the Pi is back, as long as the card is still showing (eight hours). If ntfy can't be reached it tries again every 5 minutes, up to 5 times.
+- **What leaves the house**: the line "An hour on: how rested do you feel now? Tap to answer." and the address you gave, sent to ntfy.sh and from there through Google's push service. No sleep data. Anyone who knows the topic could read or send that line, which is why the topic is random and kept in `notify.json`, not in this repo.
+- **Change the address** by running `--setup` again with the new one; the topic stays, so the phone stays subscribed. **Turn it off** with `rm ~/sleeptracker/notify.json`.
+- **Check it**: `python3 ~/sleeptracker/code/web/notify.py` shows the topic, the address and the last nights' notifications; `journalctl -u sleepweb -n 20` shows each one as it is sent, or why it wasn't.
 
 ### SNOOZ tab
 
@@ -243,6 +269,8 @@ To control it without the web app:
 | `~/sleeptracker/watch-status.json` | Written by the logger: what it is doing (searching, waiting, connected), when the watch was last heard, when did data last arrive, when was the button pressed, battery level and charger state |
 | `~/sleeptracker/watch-cmd.json` | Written by `wake.py` when it wants the watch to buzz; the logger sends it on and deletes it |
 | `~/sleeptracker/light-cmd.json` | Written by the web app's **Turn light off**; `wake.py` turns the light off and deletes it |
+| `~/sleeptracker/notify.json` | Made by `notify.py --setup`: the ntfy topic for the phone notification and the address a tap opens (keep private) |
+| `~/sleeptracker/later-notified.json` | Written by the web app: which nights' hour-later notification has gone out, so none is sent twice |
 | `~/sleeptracker/snooz-settings.json` | The SNOOZ schedules from the web app |
 | `~/sleeptracker/snooz-status.json`, `lamp-status.json` | Written by `snooz_service.py` and `lamp.py`: the device's state, the timer, any problem |
 | `~/sleeptracker/snooz-cmd/`, `lamp-cmd/` | Commands from the SNOOZ and Lamp tabs, one file each; the services act on them and delete them |
@@ -289,7 +317,7 @@ scp -r <user>@<pi-address>:sleeptracker/data "D:/Coding Projects/Github/sleep-tr
 ## Changing the code
 
 - **Watch app**: edit the readable sources in `watch/src/`, then run `python3 watch/build_installer.py` to rebuild `watch/pilog_install.js`, and commit both. Bump `VERSION` in the build script when the app changes.
-- **Web app**: it uses only the Python standard library. To try it on a laptop, run `python3 web/sleepweb.py --port 8000`. It reads and writes `~/sleeptracker` on whatever machine it runs on. To have something to look at, make a synthetic night first: `python3 analysis/make_test_night.py --date 2026-10-13 --out ~/sleeptracker/data --turnover-at 06:08` (the turnover time has to fall inside the night, and it won't overwrite an existing file).
+- **Web app**: it uses only the Python standard library. To try it on a laptop, run `python3 web/sleepweb.py --port 8000`. It reads and writes `~/sleeptracker` on whatever machine it runs on. To have something to look at, make a synthetic night first: `python3 analysis/make_test_night.py --date 2026-10-13 --out ~/sleeptracker/data --turnover-at 06:08` (the turnover time has to fall inside the night, and it won't overwrite an existing file). The hour-later notification is `web/notify.py`: `later_due()` and `check_later()` decide when to send and are tested in `tests/test_notify.py`. Without a `notify.json` nothing is sent, so a laptop never notifies.
 - **Sunrise**: `sunrise.py ... --fake` prints the colours instead of driving the strip, so the ramp can be checked on a laptop. `wake.py` is the only process that drives the strip during an alarm; the web app asks it to turn the light off through `light-cmd.json`.
 - **SNOOZ and Lamp tabs**: run `python3 snooz/snooz_service.py --fake` and `python3 sunrise/lamp.py --fake` beside the web app to try them on a laptop with a pretend SNOOZ and a lamp that prints its colours.
 - **Watch charging**: `charge.py --dry-run` runs the controller on a laptop with the USB switch replaced by printed messages (it still scans for the watch, so it needs `bleak`, and it reads the real `settings.json` and logger status); its state and command files go to a `charge-dry-run` folder under `~/sleeptracker`. The decision rules are in `desired_power()` and tested in `tests/test_charge.py`.

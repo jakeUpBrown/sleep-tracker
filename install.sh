@@ -212,6 +212,11 @@ echo "Charge:  $VENV/bin/python $REPO/charge/charge.py --status"
 echo "Logger:  journalctl -u sleeplog -n 20"
 echo "SNOOZ:   journalctl -u sleepsnooz -n 20"
 echo "Lamp:    journalctl -u sleeplamp -n 20"
+if [ -f "$STATE/notify.json" ]; then
+  echo "Notify:  python3 $REPO/web/notify.py --test"
+else
+  echo "Notify:  off. For the hour-later phone notification see 'Phone notification' in the README"
+fi
 
 if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
   if changed watch/pilog_install.js; then
